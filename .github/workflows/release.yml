@@ -129,7 +129,7 @@ jobs:
             echo "| --- | --- |"
             echo "| \`SaveHub-Windows-Setup-$V.exe\` | SaveHub for Windows. Installs SaveHub and (optionally) Syncthing, then opens the setup guide. |"
             echo "| \`SaveHub-Android-$V.apk\` | The SaveHub app for Android handhelds and phones: pairs with SaveHub and syncs saves, with or without Syncthing. |"
-            echo "| Docker | \`ghcr.io/${{ github.repository_owner }}/savehub:$V\` (or \`:latest\`) for a NAS or server. |"
+            echo "| Docker | \`ghcr.io/${{ github.repository_owner }}/savehub:$V\` (or \`:stable\` for the newest release; \`:latest\` follows ongoing development) for a NAS or server. |"
             echo
             echo "Windows may show \"Windows protected your PC\" for a new download: choose **More info → Run anyway**."
             echo
