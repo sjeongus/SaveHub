@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,7 +60,7 @@ func newHarness(t *testing.T) *harness {
 	h := &harness{t: t, e: e, ctx: ctx, dir: dir}
 
 	add := func(id, preset, core, coreDir string) {
-		must(t, db.UpsertDevice(ctx, store.DB, db.Device{ID: id, DisplayName: id, RootPath: id}))
+		must(t, db.UpsertDevice(ctx, store.DB, db.Device{ID: id, DisplayName: id, RootPath: id, Folders: []db.DeviceFolder{{FolderID: "fld-" + id}}}))
 		a, err := adapter.FromPreset(preset, id, "gba", core, coreDir, ".srm")
 		must(t, err)
 		_, err = db.UpsertAdapter(ctx, store.DB, a)
@@ -440,7 +441,7 @@ func TestAdoptionPrefersNewestCopy(t *testing.T) {
 func TestPushDeferredUntilFolderReady(t *testing.T) {
 	h := newHarness(t)
 	ready := false
-	h.e.Ready = func(_ context.Context, d db.Device) (bool, string) {
+	h.e.Ready = func(_ context.Context, d db.Device, _ string) (bool, string) {
 		if d.ID == "miyoo" && !ready {
 			return false, "initial sync in progress"
 		}
@@ -554,5 +555,53 @@ func TestMultiCoreSameDeviceSettles(t *testing.T) {
 		if r.Outcome != OutLoopback && r.Outcome != OutInSync {
 			t.Fatalf("not settled after resolution: %+v", r)
 		}
+	}
+}
+
+// A device whose saves and states are separate Syncthing folders: readiness is
+// checked per folder, and Syncthing events map back through the sub-path.
+func TestSplitSavesAndStatesFolders(t *testing.T) {
+	h := newHarness(t)
+	must(t, db.UpsertDevice(h.ctx, h.e.store.DB, db.Device{ID: "muos", DisplayName: "muos", RootPath: "muos", Folders: []db.DeviceFolder{
+		{FolderID: "muos-saves", SubPath: "MUOS/save/file"}, {FolderID: "muos-states", SubPath: "MUOS/save/state"}}}))
+	must(t, h.e.Reload(h.ctx))
+	if dev, sub, ok := h.e.DeviceForFolder("muos-states"); !ok || dev != "muos" || sub != "MUOS/save/state" {
+		t.Fatalf("folder mapping: %v %v %v", dev, sub, ok)
+	}
+	statesReady := false
+	h.e.Ready = func(_ context.Context, d db.Device, folder string) (bool, string) {
+		if folder == "muos-states" && !statesReady {
+			return false, "still syncing"
+		}
+		return true, ""
+	}
+	h.write("deck", deckSave, []byte("v1"))
+	h.ingest("deck", deckSave, OutPromoted)
+	state := "states/mGBA/Pokemon Unbound.state1"
+	h.write("deck", state, []byte("state-v1"))
+	h.ingest("deck", state, OutPromoted)
+	if !bytes.Equal(h.read("muos", muosSave), []byte("v1")) {
+		t.Fatal("battery push into the ready saves folder should happen")
+	}
+	muosState := "MUOS/save/state/mGBA/Pokemon Unbound.state1"
+	if h.exists("muos", muosState) {
+		t.Fatal("state push into a not-ready states folder must wait")
+	}
+	if why := h.e.Deferred()["muos"]; !strings.Contains(why, "muos-states") {
+		t.Fatalf("deferral should name the folder, got %q", why)
+	}
+	statesReady = true
+	h.e.InvalidateReady("muos")
+	must(t, h.e.ReconcileAll(h.ctx))
+	if !bytes.Equal(h.read("muos", muosState), []byte("state-v1")) {
+		t.Fatal("state not delivered once its folder is ready")
+	}
+
+	// A path outside every registered folder is never written.
+	must(t, db.UpsertDevice(h.ctx, h.e.store.DB, db.Device{ID: "muos", DisplayName: "muos", RootPath: "muos", Folders: []db.DeviceFolder{
+		{FolderID: "muos-saves", SubPath: "MUOS/save/file"}}}))
+	must(t, h.e.Reload(h.ctx))
+	if ok, why := h.e.ready(h.ctx, db.Device{ID: "muos"}, muosState); ok || !strings.Contains(why, "not inside") {
+		t.Fatalf("expected refusal for a path outside folders, got %v %q", ok, why)
 	}
 }

@@ -34,11 +34,12 @@ type Engine struct {
 
 	mu sync.Mutex // serializes ingest / push / resolve / rollback
 
-	cacheMu   sync.RWMutex
-	devices   map[string]db.Device
-	byFolder  map[string]string // syncthing folder id -> device id
-	matchers  map[string]*adapter.Matcher
-	statCache map[string]fileStat // device|rel -> last processed stat
+	cacheMu    sync.RWMutex
+	devices    map[string]db.Device
+	byFolder   map[string]folderRef   // syncthing folder id -> device + sub-path
+	devFolders map[string][]folderRef // device -> its folders, longest sub-path first
+	matchers   map[string]*adapter.Matcher
+	statCache  map[string]fileStat // device|rel -> last processed stat
 
 	q *queue
 
@@ -49,12 +50,17 @@ type Engine struct {
 
 	// Ready decides whether SaveHub may write into a device folder right now
 	// (see syncthing.Client.Readiness). nil means always ready (CLI/tests).
-	Ready func(ctx context.Context, d db.Device) (bool, string)
+	Ready func(ctx context.Context, d db.Device, folderID string) (bool, string)
 
 	readyMu    sync.Mutex
 	readyCache map[string]readyEntry
 	deferred   map[string]string // device -> why pushes are waiting
 	disabled   map[string]string // device -> why it is excluded from routing
+}
+
+// folderRef is one Syncthing folder of a device.
+type folderRef struct {
+	device, folderID, sub string
 }
 
 type readyEntry struct {
@@ -83,34 +89,59 @@ func New(cfg config.Config, store *db.Store, st *syncthing.Client, log *slog.Log
 	}
 	e.q = newQueue(cfg.Debounce, e.stable)
 	if st != nil {
-		e.Ready = func(ctx context.Context, d db.Device) (bool, string) {
-			if d.SyncthingFolderID == "" {
-				return false, "device has no syncthing_folder_id, so SaveHub cannot confirm its folder is in sync"
-			}
-			return st.Readiness(ctx, d.SyncthingFolderID)
+		e.Ready = func(ctx context.Context, _ db.Device, folderID string) (bool, string) {
+			return st.Readiness(ctx, folderID)
 		}
 	}
 	return e
 }
 
-// ready reports (cached for 10s) whether pushes into d may happen now.
-func (e *Engine) ready(ctx context.Context, d db.Device) (bool, string) {
+// ready reports (cached for 10s) whether SaveHub may write rel into device d
+// now, by checking the Syncthing folder that contains rel.
+func (e *Engine) ready(ctx context.Context, d db.Device, rel string) (bool, string) {
 	if e.Ready == nil {
 		return true, ""
 	}
+	f, ok := e.folderFor(d.ID, rel)
+	if !ok {
+		if len(e.foldersOf(d.ID)) == 0 {
+			return false, "device has no Syncthing folder registered, so SaveHub cannot confirm it is in sync"
+		}
+		return false, fmt.Sprintf("%s is not inside any of the device's registered Syncthing folders", rel)
+	}
+	key := d.ID + "|" + f.folderID
 	e.readyMu.Lock()
-	if c, ok := e.readyCache[d.ID]; ok && time.Since(c.at) < 10*time.Second {
+	if c, ok := e.readyCache[key]; ok && time.Since(c.at) < 10*time.Second {
 		e.readyMu.Unlock()
 		return c.ok, c.reason
 	}
 	e.readyMu.Unlock()
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	ok, reason := e.Ready(cctx, d)
+	ok, reason := e.Ready(cctx, d, f.folderID)
+	if !ok {
+		reason = fmt.Sprintf("folder %s: %s", f.folderID, reason)
+	}
 	e.readyMu.Lock()
-	e.readyCache[d.ID] = readyEntry{ok, reason, time.Now()}
+	e.readyCache[key] = readyEntry{ok, reason, time.Now()}
 	e.readyMu.Unlock()
 	return ok, reason
+}
+
+func (e *Engine) foldersOf(device string) []folderRef {
+	e.cacheMu.RLock()
+	defer e.cacheMu.RUnlock()
+	return e.devFolders[device]
+}
+
+// folderFor returns the device folder containing rel (longest sub-path wins).
+func (e *Engine) folderFor(device, rel string) (folderRef, bool) {
+	for _, f := range e.foldersOf(device) {
+		if f.sub == "" || rel == f.sub || strings.HasPrefix(rel, f.sub+"/") {
+			return f, true
+		}
+	}
+	return folderRef{}, false
 }
 
 func (e *Engine) deferPush(device, reason string) {
@@ -126,7 +157,11 @@ func (e *Engine) deferPush(device, reason string) {
 func (e *Engine) InvalidateReady(device string) {
 	e.readyMu.Lock()
 	defer e.readyMu.Unlock()
-	delete(e.readyCache, device)
+	for k := range e.readyCache {
+		if strings.HasPrefix(k, device+"|") {
+			delete(e.readyCache, k)
+		}
+	}
 }
 
 // Deferred lists devices whose pushes are waiting, with the reason.
@@ -201,7 +236,8 @@ func (e *Engine) Reload(ctx context.Context) error {
 		byDev[a.DeviceID] = append(byDev[a.DeviceID], a)
 	}
 	devices := map[string]db.Device{}
-	byFolder := map[string]string{}
+	byFolder := map[string]folderRef{}
+	devFolders := map[string][]folderRef{}
 	matchers := map[string]*adapter.Matcher{}
 	disabled := RootOverlaps(e.cfg.DevicesDir, devs)
 	for _, d := range devs {
@@ -210,9 +246,12 @@ func (e *Engine) Reload(ctx context.Context) error {
 			continue
 		}
 		devices[d.ID] = d
-		if d.SyncthingFolderID != "" {
-			byFolder[d.SyncthingFolderID] = d.ID
+		for _, f := range d.Folders {
+			r := folderRef{device: d.ID, folderID: f.FolderID, sub: f.SubPath}
+			byFolder[f.FolderID] = r
+			devFolders[d.ID] = append(devFolders[d.ID], r)
 		}
+		sort.Slice(devFolders[d.ID], func(i, j int) bool { return len(devFolders[d.ID][i].sub) > len(devFolders[d.ID][j].sub) })
 		m := adapter.NewMatcher(byDev[d.ID])
 		for _, err := range m.Errors {
 			e.log.Warn("adapter template error", "device", d.ID, "err", err)
@@ -220,7 +259,7 @@ func (e *Engine) Reload(ctx context.Context) error {
 		matchers[d.ID] = m
 	}
 	e.cacheMu.Lock()
-	e.devices, e.byFolder, e.matchers, e.disabled = devices, byFolder, matchers, disabled
+	e.devices, e.byFolder, e.devFolders, e.matchers, e.disabled = devices, byFolder, devFolders, matchers, disabled
 	e.cacheMu.Unlock()
 	return nil
 }
@@ -243,12 +282,13 @@ func (e *Engine) deviceIDs() []string {
 	return ids
 }
 
-// DeviceForFolder maps a Syncthing folder ID to a device ID.
-func (e *Engine) DeviceForFolder(folderID string) (string, bool) {
+// DeviceForFolder maps a Syncthing folder ID to its device and the folder's
+// sub-path inside the device root.
+func (e *Engine) DeviceForFolder(folderID string) (string, string, bool) {
 	e.cacheMu.RLock()
 	defer e.cacheMu.RUnlock()
-	id, ok := e.byFolder[folderID]
-	return id, ok
+	f, ok := e.byFolder[folderID]
+	return f.device, f.sub, ok
 }
 
 // DeviceRoot returns the absolute root folder of a device.

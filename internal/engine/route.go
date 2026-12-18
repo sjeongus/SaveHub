@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"savehub/internal/adapter"
@@ -221,7 +222,7 @@ func (e *Engine) pushTo(ctx context.Context, d db.Device, a db.Adapter, game db.
 		e.log.Info("DRY-RUN would push", "device", d.ID, "path", rel, "sha", short(rev.SHA256))
 		return nil
 	}
-	if ok, why := e.ready(ctx, d); !ok {
+	if ok, why := e.ready(ctx, d, rel); !ok {
 		e.deferPush(d.ID, why)
 		return nil
 	}
@@ -249,14 +250,21 @@ func (e *Engine) pushTo(ctx context.Context, d db.Device, a db.Adapter, game db.
 
 // hintScan asks Syncthing to rescan the pushed path right away (best effort).
 func (e *Engine) hintScan(d db.Device, rel string) {
-	if e.st == nil || d.SyncthingFolderID == "" {
+	if e.st == nil {
 		return
+	}
+	f, ok := e.folderFor(d.ID, rel)
+	if !ok {
+		return
+	}
+	if f.sub != "" {
+		rel = strings.TrimPrefix(strings.TrimPrefix(rel, f.sub), "/")
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		if err := e.st.Scan(ctx, d.SyncthingFolderID, rel); err != nil {
-			e.log.Debug("syncthing scan hint failed", "folder", d.SyncthingFolderID, "err", err)
+		if err := e.st.Scan(ctx, f.folderID, rel); err != nil {
+			e.log.Debug("syncthing scan hint failed", "folder", f.folderID, "err", err)
 		}
 	}()
 }

@@ -40,7 +40,8 @@ Commands:
   simulate       Preview everything SaveHub would do (promotions, pushes, conflicts) in a
                  throwaway sandbox clone of the DB and device saves; nothing real is
                  touched. Reports a data-loss check.  [--format table|json] [--keep] [--verbose]
-  add-device     Register a device:  --id --name --folder <syncthing folder id> [--root] [--subscribe gba,snes]
+  add-device     Register a device:  --id --name --folder <id> | --folder saves=<id> --folder states=<id>
+                 [--root] [--subscribe gba,snes] [--states]
   add-adapter    Add a path adapter: --device --system --core [--preset retroarch|retroarch-flat|onion|muos --core-dir]
                  or custom --battery --state --thumb templates; [--ext .srm --core-version --converter]
   add-game       Register a game:    --system --stem [--id --cover]
@@ -260,7 +261,8 @@ func addDevice(args []string) error {
 	fs := flag.NewFlagSet("add-device", flag.ExitOnError)
 	id := fs.String("id", "", "device id (a-z, 0-9, _ and -)")
 	name := fs.String("name", "", "display name")
-	folder := fs.String("folder", "", "Syncthing folder ID")
+	var folders folderFlags
+	fs.Var(&folders, "folder", "Syncthing folder: ID (whole device) or SUBPATH=ID, e.g. --folder saves=abcd-1234 --folder states=efgh-5678; repeatable")
 	root := fs.String("root", "", "device folder (absolute, or relative to DEVICES_DIR); default <id>")
 	subscribe := fs.String("subscribe", "", "comma-separated systems to subscribe (battery saves)")
 	states := fs.Bool("states", false, "with --subscribe: also sync save states")
@@ -275,7 +277,7 @@ func addDevice(args []string) error {
 	}
 	defer store.Close()
 	ctx := context.Background()
-	d := db.Device{ID: *id, DisplayName: *name, SyncthingFolderID: *folder, RootPath: *root}
+	d := db.Device{ID: *id, DisplayName: *name, RootPath: *root, Folders: folders.list}
 	if d.DisplayName == "" {
 		d.DisplayName = d.ID
 	}
@@ -294,6 +296,13 @@ func addDevice(args []string) error {
 		}
 	}
 	fmt.Printf("device %s registered (root %s)\n", d.ID, engine.ResolveRoot(cfg.DevicesDir, d))
+	for _, f := range d.Folders {
+		sub := f.SubPath
+		if sub == "" {
+			sub = "(whole device)"
+		}
+		fmt.Printf("  syncthing folder %s -> %s\n", f.FolderID, sub)
+	}
 	return nil
 }
 
@@ -410,6 +419,27 @@ func healthcheck() error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("health: %s", resp.Status)
 	}
+	return nil
+}
+
+// folderFlags collects repeated --folder values ("ID" or "SUBPATH=ID").
+type folderFlags struct{ list []db.DeviceFolder }
+
+func (f *folderFlags) String() string { return fmt.Sprint(f.list) }
+
+func (f *folderFlags) Set(v string) error {
+	sub, id, ok := strings.Cut(v, "=")
+	if !ok {
+		sub, id = "", v
+	}
+	clean, err := db.CleanSubPath(sub)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("empty folder id in %q", v)
+	}
+	f.list = append(f.list, db.DeviceFolder{FolderID: strings.TrimSpace(id), SubPath: clean})
 	return nil
 }
 

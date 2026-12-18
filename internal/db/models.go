@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path"
+	"strings"
 	"time"
 )
 
@@ -55,10 +57,30 @@ type Game struct {
 }
 
 type Device struct {
-	ID                string `json:"id"`
-	DisplayName       string `json:"display_name"`
-	SyncthingFolderID string `json:"syncthing_folder_id,omitempty"`
-	RootPath          string `json:"root_path"`
+	ID                string         `json:"id"`
+	DisplayName       string         `json:"display_name"`
+	SyncthingFolderID string         `json:"syncthing_folder_id,omitempty"` // legacy single folder (= sub_path "")
+	RootPath          string         `json:"root_path"`
+	Folders           []DeviceFolder `json:"folders,omitempty"`
+}
+
+// DeviceFolder maps one Syncthing folder to a sub-path of the device root.
+type DeviceFolder struct {
+	FolderID string `json:"syncthing_folder_id"`
+	SubPath  string `json:"sub_path"`
+}
+
+// CleanSubPath normalizes a folder sub-path ("" = device root).
+func CleanSubPath(s string) (string, error) {
+	s = strings.Trim(strings.ReplaceAll(strings.TrimSpace(s), "\\", "/"), "/")
+	if s == "" || s == "." {
+		return "", nil
+	}
+	c := path.Clean(s)
+	if c == ".." || strings.HasPrefix(c, "../") {
+		return "", fmt.Errorf("sub_path %q escapes the device folder", s)
+	}
+	return c, nil
 }
 
 type Adapter struct {
@@ -279,29 +301,105 @@ func ListDevices(ctx context.Context, q DBTX) ([]Device, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []Device
 	for rows.Next() {
 		d, err := scanDevice(rows)
 		if err != nil {
+			rows.Close()
 			return nil, err
 		}
 		out = append(out, d)
 	}
-	return out, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	folders, err := listDeviceFolders(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].Folders = folders[out[i].ID]
+	}
+	return out, nil
 }
 
 func GetDevice(ctx context.Context, q DBTX, id string) (Device, error) {
 	d, err := scanDevice(q.QueryRowContext(ctx, `SELECT id, display_name, syncthing_folder_id, root_path FROM devices WHERE id=?`, id))
-	return d, notFound(err)
+	if err != nil {
+		return d, notFound(err)
+	}
+	folders, err := listDeviceFolders(ctx, q)
+	d.Folders = folders[d.ID]
+	return d, err
 }
 
+func listDeviceFolders(ctx context.Context, q DBTX) (map[string][]DeviceFolder, error) {
+	rows, err := q.QueryContext(ctx, `SELECT device_id, syncthing_folder_id, sub_path FROM device_folders ORDER BY device_id, sub_path`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]DeviceFolder{}
+	for rows.Next() {
+		var dev string
+		var f DeviceFolder
+		if err := rows.Scan(&dev, &f.FolderID, &f.SubPath); err != nil {
+			return nil, err
+		}
+		out[dev] = append(out[dev], f)
+	}
+	return out, rows.Err()
+}
+
+// UpsertDevice stores a device. If d.Folders is non-nil it replaces the
+// device's folder mappings; otherwise a non-empty legacy SyncthingFolderID is
+// recorded as the folder for the whole device root (other mappings are kept).
 func UpsertDevice(ctx context.Context, q DBTX, d Device) error {
-	_, err := q.ExecContext(ctx, `INSERT INTO devices(id, display_name, syncthing_folder_id, root_path) VALUES(?,?,?,?)
+	rootFolder := d.SyncthingFolderID
+	if d.Folders != nil {
+		rootFolder = ""
+		for _, f := range d.Folders {
+			if sub, _ := CleanSubPath(f.SubPath); sub == "" {
+				rootFolder = f.FolderID
+			}
+		}
+	}
+	if _, err := q.ExecContext(ctx, `INSERT INTO devices(id, display_name, syncthing_folder_id, root_path) VALUES(?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name,
 		syncthing_folder_id=excluded.syncthing_folder_id, root_path=excluded.root_path`,
-		d.ID, d.DisplayName, ns(d.SyncthingFolderID), d.RootPath)
-	return err
+		d.ID, d.DisplayName, ns(rootFolder), d.RootPath); err != nil {
+		return err
+	}
+	if d.Folders == nil {
+		if d.SyncthingFolderID == "" {
+			return nil
+		}
+		_, err := q.ExecContext(ctx, `INSERT INTO device_folders(device_id, syncthing_folder_id, sub_path) VALUES(?,?,'')
+			ON CONFLICT(device_id, sub_path) DO UPDATE SET syncthing_folder_id=excluded.syncthing_folder_id`, d.ID, d.SyncthingFolderID)
+		return err
+	}
+	if _, err := q.ExecContext(ctx, `DELETE FROM device_folders WHERE device_id=?`, d.ID); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, f := range d.Folders {
+		sub, err := CleanSubPath(f.SubPath)
+		if err != nil {
+			return err
+		}
+		if f.FolderID == "" {
+			return fmt.Errorf("folder for sub_path %q has no syncthing_folder_id", sub)
+		}
+		if seen[sub] {
+			return fmt.Errorf("two folders map to sub_path %q", sub)
+		}
+		seen[sub] = true
+		if _, err := q.ExecContext(ctx, `INSERT INTO device_folders(device_id, syncthing_folder_id, sub_path) VALUES(?,?,?)`, d.ID, f.FolderID, sub); err != nil {
+			return fmt.Errorf("folder %s: %w", f.FolderID, err)
+		}
+	}
+	return nil
 }
 
 const adapterCols = `id, device_id, system_id, core_name, core_version, battery_template, state_template, state_thumb_template, battery_ext, converter_id`

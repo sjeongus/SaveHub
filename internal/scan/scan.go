@@ -62,6 +62,7 @@ type Report struct {
 type FolderCheck struct {
 	Device   string `json:"device"`
 	FolderID string `json:"folder_id"`
+	SubPath  string `json:"sub_path"`
 	Ready    bool   `json:"ready_for_pushes"`
 	Reason   string `json:"reason,omitempty"`
 	Path     string `json:"syncthing_path,omitempty"`
@@ -86,32 +87,31 @@ func Run(ctx context.Context, store *db.Store, devicesDir string, st *syncthing.
 		if why, bad := overlaps[d.ID]; bad {
 			r.MigrationWarnings = append(r.MigrationWarnings, fmt.Sprintf("device %s: %s. SaveHub will not route it; give every device its own Syncthing folder", d.ID, why))
 		}
-		if d.SyncthingFolderID == "" {
-			r.MigrationWarnings = append(r.MigrationWarnings, fmt.Sprintf("device %s has no syncthing_folder_id; SaveHub will hold back all pushes to it", d.ID))
+		if len(d.Folders) == 0 {
+			r.MigrationWarnings = append(r.MigrationWarnings, fmt.Sprintf("device %s has no Syncthing folder registered; SaveHub will hold back all pushes to it", d.ID))
 		}
 	}
 	if st != nil {
 		my, _ := st.MyID(ctx)
 		for _, d := range devs {
-			if d.SyncthingFolderID == "" {
-				continue
-			}
-			fc := FolderCheck{Device: d.ID, FolderID: d.SyncthingFolderID}
-			fc.Ready, fc.Reason = st.Readiness(ctx, d.SyncthingFolderID)
-			if f, err := st.FolderConfig(ctx, d.SyncthingFolderID); err == nil {
-				fc.Path = f.Path
-				for _, x := range f.Devices {
-					if x.DeviceID != my {
-						fc.Remotes++
+			for _, df := range d.Folders {
+				fc := FolderCheck{Device: d.ID, FolderID: df.FolderID, SubPath: df.SubPath}
+				fc.Ready, fc.Reason = st.Readiness(ctx, df.FolderID)
+				if f, err := st.FolderConfig(ctx, df.FolderID); err == nil {
+					fc.Path = f.Path
+					for _, x := range f.Devices {
+						if x.DeviceID != my {
+							fc.Remotes++
+						}
+					}
+					if fc.Remotes > 1 {
+						r.MigrationWarnings = append(r.MigrationWarnings, fmt.Sprintf(
+							"device %s: Syncthing folder %s is shared with %d remote devices; a SaveHub device folder must be shared with exactly one device (this looks like an old shared saves folder)",
+							d.ID, df.FolderID, fc.Remotes))
 					}
 				}
-				if fc.Remotes > 1 {
-					r.MigrationWarnings = append(r.MigrationWarnings, fmt.Sprintf(
-						"device %s: Syncthing folder %s is shared with %d remote devices; a SaveHub device folder must be shared with exactly one device (this looks like an old shared saves folder)",
-						d.ID, d.SyncthingFolderID, fc.Remotes))
-				}
+				r.Syncthing = append(r.Syncthing, fc)
 			}
-			r.Syncthing = append(r.Syncthing, fc)
 		}
 	}
 	registeredRoots := map[string]bool{}
@@ -183,6 +183,9 @@ func Run(ctx context.Context, store *db.Store, devicesDir string, st *syncthing.
 					u.Devices = append(u.Devices, d.ID)
 				}
 			}
+			if len(d.Folders) > 0 && !insideFolders(d.Folders, rel) {
+				r.MigrationWarnings = append(r.MigrationWarnings, fmt.Sprintf("device %s: %s is not inside any registered Syncthing folder (it will be snapshotted, but SaveHub cannot push to it)", d.ID, rel))
+			}
 			if mt.ConflictCopy {
 				r.SyncConflicts = append(r.SyncConflicts, mf)
 			} else {
@@ -210,6 +213,15 @@ func Run(ctx context.Context, store *db.Store, devicesDir string, st *syncthing.
 	})
 	r.Games = len(gameSet)
 	return r, nil
+}
+
+func insideFolders(fs []db.DeviceFolder, rel string) bool {
+	for _, f := range fs {
+		if f.SubPath == "" || rel == f.SubPath || strings.HasPrefix(rel, f.SubPath+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 var bracketRe = regexp.MustCompile(`\([^)]*\)|\[[^\]]*\]`)
@@ -271,9 +283,13 @@ func WriteTable(w io.Writer, r *Report) {
 		fmt.Fprintf(tw, "WARN %s\n", s)
 	}
 	if len(r.Syncthing) > 0 {
-		fmt.Fprintf(tw, "\nSYNCTHING FOLDERS\nDEVICE\tFOLDER\tREMOTES\tREADY\tREASON\n")
+		fmt.Fprintf(tw, "\nSYNCTHING FOLDERS\nDEVICE\tSUB-PATH\tFOLDER\tREMOTES\tREADY\tREASON\n")
 		for _, f := range r.Syncthing {
-			fmt.Fprintf(tw, "%s\t%s\t%d\t%v\t%s\n", f.Device, f.FolderID, f.Remotes, f.Ready, f.Reason)
+			sub := f.SubPath
+			if sub == "" {
+				sub = "(root)"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%v\t%s\n", f.Device, sub, f.FolderID, f.Remotes, f.Ready, f.Reason)
 		}
 	}
 	fmt.Fprintf(tw, "\nMATCHED (%d files, %d known games)\nDEVICE\tKIND\tSYSTEM\tCORE\tSLOT\tGAME\tPATH\n", len(r.Matched), r.Games)

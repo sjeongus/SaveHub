@@ -325,15 +325,15 @@ async function viewSetup(el) {
       : st.deferred && st.deferred[id]
       ? `<span class="pill warn">pushes waiting</span> <span class="muted">${esc(st.deferred[id])}</span>`
       : `<span class="pill ok">ok</span>`;
-  html += `<div class="panel"><h3>Devices</h3><table><thead><tr><th>ID</th><th>Name</th><th>Syncthing folder</th><th>Root</th><th>Status</th><th></th></tr></thead><tbody>`;
+  html += `<div class="panel"><h3>Devices</h3><table><thead><tr><th>ID</th><th>Name</th><th>Syncthing folders</th><th>Root</th><th>Status</th><th></th></tr></thead><tbody>`;
   for (const d of devices)
-    html += `<tr><td class="mono">${esc(d.id)}</td><td>${esc(d.display_name)}</td><td class="mono">${esc(d.syncthing_folder_id)}</td><td class="mono">${esc(d.root_path)}</td><td>${devState(d.id)}</td>
+    html += `<tr><td class="mono">${esc(d.id)}</td><td>${esc(d.display_name)}</td><td class="mono">${(d.folders || []).map((f) => `${esc(f.sub_path || "(whole device)")} → ${esc(f.syncthing_folder_id)}`).join("<br>") || '<span class="muted">none</span>'}</td><td class="mono">${esc(d.root_path)}</td><td>${devState(d.id)}</td>
       <td><button class="small" data-rescan="${esc(d.id)}">Rescan</button></td></tr>`;
   html += `</tbody></table>
     <form class="inline" id="fdev" style="margin-top:12px">
       <label>ID<input name="id" required pattern="[a-z0-9_\\-]+" placeholder="miyoo_mini_plus"></label>
       <label>Display name<input name="display_name" placeholder="Miyoo Mini Plus"></label>
-      <label>Syncthing folder ID<input name="syncthing_folder_id" placeholder="abcd-1234"></label>
+      <label>Syncthing folders<input name="folders" size="38" placeholder="abcd-1234  or  saves=abcd-1234, states=efgh-5678"></label>
       <label>Root path<input name="root_path" placeholder="(defaults to DEVICES_DIR/&lt;id&gt;)"></label>
       <button class="primary">Add / update device</button></form></div>`;
 
@@ -373,7 +373,18 @@ async function viewSetup(el) {
   $("#fdev").addEventListener("submit", (e) => {
     e.preventDefault();
     guarded(async () => {
-      await api("POST", "/api/devices", formObj(e.target));
+      const body = formObj(e.target);
+      if (body.folders !== undefined) {
+        body.folders = body.folders
+          .split(/[,\n]+/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((s) => {
+            const i = s.indexOf("=");
+            return i < 0 ? { syncthing_folder_id: s, sub_path: "" } : { sub_path: s.slice(0, i).trim(), syncthing_folder_id: s.slice(i + 1).trim() };
+          });
+      }
+      await api("POST", "/api/devices", body);
       toast("Device saved");
       route();
     });

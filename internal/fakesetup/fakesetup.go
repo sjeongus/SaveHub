@@ -40,6 +40,7 @@ func Description(name string) string {
 
 type device struct {
 	id, name, root string
+	split          bool // saves/ and states/ are separate Syncthing folders
 	adapters       []db.Adapter
 }
 
@@ -100,7 +101,11 @@ func Build(ctx context.Context, dir, name string) error {
 	}
 	q := store.DB
 	for _, d := range devs {
-		if err := db.UpsertDevice(ctx, q, db.Device{ID: d.id, DisplayName: d.name, SyncthingFolderID: "fld-" + d.id, RootPath: d.root}); err != nil {
+		dev := db.Device{ID: d.id, DisplayName: d.name, RootPath: d.root, Folders: []db.DeviceFolder{{FolderID: "fld-" + d.id}}}
+		if d.split {
+			dev.Folders = []db.DeviceFolder{{FolderID: "fld-" + d.id + "-saves", SubPath: "saves"}, {FolderID: "fld-" + d.id + "-states", SubPath: "states"}}
+		}
+		if err := db.UpsertDevice(ctx, q, dev); err != nil {
 			return err
 		}
 		for _, a := range d.adapters {
@@ -184,7 +189,7 @@ func pngTag(tag string) []byte { return append(append([]byte{}, png...), []byte(
 
 func migrationLayout() ([]device, []file) {
 	devs := []device{
-		{id: "steam_deck", name: "Steam Deck (RetroArch)", root: "steam_deck", adapters: []db.Adapter{
+		{id: "steam_deck", name: "Steam Deck (RetroArch)", root: "steam_deck", split: true, adapters: []db.Adapter{
 			preset("retroarch", "gba", "mgba", "mGBA", ".srm"),
 			preset("retroarch", "snes", "snes9x", "Snes9x", ".srm"),
 			preset("retroarch", "ps1", "swanstation", "SwanStation", ".srm"),

@@ -46,9 +46,12 @@ func (e *Engine) Watch(ctx context.Context) error {
 
 	if e.st != nil {
 		go e.st.Subscribe(ctx, e.log, func(folderID, item string) {
-			dev, ok := e.DeviceForFolder(folderID)
+			dev, sub, ok := e.DeviceForFolder(folderID)
 			if !ok {
 				return
+			}
+			if item != "" && sub != "" {
+				item = sub + "/" + filepath.ToSlash(item)
 			}
 			e.RefreshWatches() // the folder may have just been created
 			if item == "" {
