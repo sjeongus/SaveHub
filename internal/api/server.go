@@ -60,6 +60,8 @@ func New(e *engine.Engine, st *syncthing.Client, log *slog.Logger, ui http.Handl
 	mux.HandleFunc("GET /api/overview", s.overview)
 	mux.HandleFunc("GET /api/devices/{id}", s.deviceDetail)
 	mux.HandleFunc("PATCH /api/devices/{id}", s.patchDevice)
+	mux.HandleFunc("GET /api/devices/{id}/apps", s.deviceApps)
+	mux.HandleFunc("PUT /api/devices/{id}/apps", s.saveDeviceApps)
 	mux.HandleFunc("GET /api/devices/{id}/systems/{sys}", s.deviceSystemGames)
 	mux.HandleFunc("GET /api/game", s.gameDetail)
 	mux.HandleFunc("GET /api/activity", s.activity)
@@ -102,6 +104,8 @@ func decode(r *http.Request, v any) error {
 }
 
 func ctxOf(r *http.Request) context.Context { return r.Context() }
+
+func ctxBackground() context.Context { return context.Background() }
 
 // ---------- health / status ----------
 
@@ -525,10 +529,20 @@ func (s *Server) setSubscription(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		db.Subscription
 		DeleteFiles bool `json:"delete_files"`
+		// ClearGames (with system_id) removes every per-game choice for this
+		// system on the device first ("Off" / "All games" reset).
+		ClearGames bool `json:"clear_games"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
+	}
+	if req.ClearGames && req.SystemID != "" {
+		if _, err := s.e.Store().DB.ExecContext(ctxOf(r), `DELETE FROM subscriptions WHERE device_id=? AND game_id IN (SELECT id FROM games WHERE system_id=?)`,
+			req.DeviceID, req.SystemID); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
 	}
 	if err := s.e.SetSubscription(ctxOf(r), req.Subscription, req.DeleteFiles); err != nil {
 		writeErr(w, http.StatusBadRequest, err)

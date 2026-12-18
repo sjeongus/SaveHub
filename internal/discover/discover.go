@@ -23,6 +23,7 @@ import (
 	"savehub/internal/catalog"
 	"savehub/internal/db"
 	"savehub/internal/engine"
+	"savehub/internal/profiles"
 )
 
 // layout is a known frontend directory structure.
@@ -53,6 +54,11 @@ type Device struct {
 	Folders []Folder `json:"folders"`
 	Unknown []string `json:"unknown_folders,omitempty"` // save-like files in folders the catalog does not know
 	Systems []string `json:"systems"`
+	// Profiles is the detected app configuration (a suggestion until saved).
+	Profiles []profiles.Profile `json:"profiles"`
+	// Kept is true when the device already had a saved configuration, which
+	// discovery never overwrites.
+	Kept bool `json:"kept_existing_configuration,omitempty"`
 }
 
 // Game is a game discovery would register.
@@ -96,6 +102,7 @@ type Options struct {
 	Apply     bool              // register adapters, games and aliases
 	Subscribe bool              // with Apply: subscribe each device to its detected systems (battery + states)
 	Assume    map[string]string // core id -> system for unregistered games in shared folders (e.g. gambatte=gbc)
+	Overwrite bool              // replace app configurations the user already saved
 }
 
 var saveExts = map[string]bool{".srm": true, ".sav": true, ".mcr": true, ".dsv": true, ".eep": true, ".fla": true, ".sra": true, ".mpk": true}
@@ -307,28 +314,29 @@ func Run(ctx context.Context, store *db.Store, devicesDir string, opt Options) (
 	if !opt.Apply {
 		return rep, nil
 	}
-	err = store.InTx(ctx, func(tx *sql.Tx) error { return apply(ctx, tx, rep, proposed, opt) })
+	// Apps: save the detected configuration only for devices that have none
+	// yet; a configuration the user has chosen is never replaced.
+	for i, d := range rep.Devices {
+		existing, err := profiles.Load(ctx, store.DB, d.Device)
+		if err != nil {
+			return rep, err
+		}
+		if len(existing) > 0 && !opt.Overwrite {
+			rep.Devices[i].Kept = true
+			continue
+		}
+		if len(d.Profiles) == 0 {
+			continue
+		}
+		if err := profiles.Save(ctx, store, d.Device, d.Profiles); err != nil {
+			return rep, fmt.Errorf("%s: %w", d.Device, err)
+		}
+	}
+	err = store.InTx(ctx, func(tx *sql.Tx) error { return apply(ctx, tx, rep, opt) })
 	return rep, err
 }
 
-func apply(ctx context.Context, tx db.DBTX, rep *Report, proposed []db.Adapter, opt Options) error {
-	ids := map[string]int64{}
-	for _, a := range proposed {
-		id, err := db.UpsertAdapter(ctx, tx, a)
-		if err != nil {
-			return fmt.Errorf("adapter %s %s/%s: %w", a.DeviceID, a.SystemID, a.CoreName, err)
-		}
-		ids[a.DeviceID+"|"+a.SystemID+"|"+a.CoreName] = id
-	}
-	for i, d := range rep.Devices {
-		for j, f := range d.Folders {
-			for _, s := range f.Systems {
-				if id, ok := ids[d.Device+"|"+s+"|"+f.Core]; ok {
-					rep.Devices[i].Folders[j].Adapters = append(rep.Devices[i].Folders[j].Adapters, id)
-				}
-			}
-		}
-	}
+func apply(ctx context.Context, tx db.DBTX, rep *Report, opt Options) error {
 	for _, g := range rep.Games {
 		gid := g.Existing
 		if gid == "" {
@@ -358,6 +366,12 @@ func apply(ctx context.Context, tx db.DBTX, rep *Report, proposed []db.Adapter, 
 	return nil
 }
 
+// DetectOne returns the detected (suggested) app configuration of one device.
+func DetectOne(devicesDir string, d db.Device) Device {
+	dl, _ := detectDevice(d.ID, engine.ResolveRoot(devicesDir, d), appRoots(d))
+	return dl
+}
+
 // appRoots lists where apps may live inside a device folder: the device root
 // plus the parent of every registered Syncthing folder sub-path (a device with
 // folders "retroarch/saves" and "pokedaisy/saves" has apps at "retroarch" and
@@ -384,9 +398,9 @@ func appRoots(d db.Device) []string {
 
 // detectDevice inspects one device folder (and the app roots inside it).
 func detectDevice(deviceID, root string, apps []string) (Device, []db.Adapter) {
-	dl := Device{Device: deviceID, Folders: []Folder{}, Systems: []string{}}
-	var ads []db.Adapter
+	dl := Device{Device: deviceID, Folders: []Folder{}, Systems: []string{}, Profiles: []profiles.Profile{}}
 	sysSet := map[string]bool{}
+	usedCore := map[string]bool{}
 	addLayout := func(name string) {
 		if dl.Layout == "" {
 			dl.Layout = name
@@ -413,10 +427,11 @@ func detectDevice(deviceID, root string, apps []string) (Device, []db.Adapter) {
 			dl.Folders = append(dl.Folders, Folder{Path: join("saves"), Core: c.ID, Systems: c.Systems, Ext: ext, Saves: nsave + nstate})
 			for _, s := range c.Systems {
 				sysSet[s] = true
-				ads = append(ads, db.Adapter{DeviceID: deviceID, SystemID: s, CoreName: c.ID, BatteryExt: ext, Priority: nsave + nstate,
-					BatteryTemplate:    join("saves/{stem}{ext}"),
-					StateTemplate:      join("states/{crc32}/ss{slotn}"),
-					StateThumbTemplate: join("states/{crc32}/ss{slotn}.png")})
+			}
+			if !usedCore[c.ID] {
+				usedCore[c.ID] = true
+				dl.Profiles = append(dl.Profiles, profiles.Profile{Layout: "pokedaisy", Base: app,
+					Cores: []profiles.Core{{Core: c.ID, Systems: c.Systems, Ext: ext, Files: nsave + nstate}}})
 			}
 			continue // a Pokedaisy folder is not also read as a RetroArch one
 		}
@@ -433,6 +448,7 @@ func detectDevice(deviceID, root string, apps []string) (Device, []db.Adapter) {
 				continue
 			}
 			addLayout(join(l.name))
+			prof := profiles.Profile{Layout: l0.name, Base: app}
 			for _, base := range []string{l.saves, l.states} {
 				if n := countFiles(filepath.Join(root, filepath.FromSlash(base)), func(n string) bool {
 					return saveExts[strings.ToLower(path.Ext(n))] || (strings.Contains(n, ".state") && !strings.HasSuffix(strings.ToLower(n), ".png"))
@@ -476,30 +492,24 @@ func detectDevice(deviceID, root string, apps []string) (Device, []db.Adapter) {
 				}
 				f := Folder{Path: path.Join(l.saves, dir), Core: core.ID, Systems: core.Systems, Ext: ext, Saves: nsave + nstate}
 				dl.Folders = append(dl.Folders, f)
-				var comps []string
-				if core.Companions != "" {
-					cs, _ := adapter.ParseCompanions(core.Companions)
-					for _, c := range cs {
-						comps = append(comps, c.Name+"="+path.Join(l.saves, dir, c.Template))
-					}
-				}
 				for _, s := range core.Systems {
 					sysSet[s] = true
-					ads = append(ads, db.Adapter{
-						DeviceID:           deviceID,
-						SystemID:           s,
-						CoreName:           core.ID,
-						BatteryTemplate:    path.Join(l.saves, dir, "{stem}{ext}"),
-						StateTemplate:      path.Join(stateBase, dir, "{stem}.state{slot}"),
-						StateThumbTemplate: path.Join(stateBase, dir, "{stem}.state{slot}.png"),
-						BatteryExt:         ext,
-						Companions:         strings.Join(comps, "; "),
-						Priority:           nsave + nstate,
-					})
 				}
+				if usedCore[core.ID] {
+					continue // same core already configured from another app folder
+				}
+				usedCore[core.ID] = true
+				prof.Cores = append(prof.Cores, profiles.Core{Dir: dir, Core: core.ID, Systems: core.Systems, Ext: ext,
+					Companions: core.Companions, StatesWithSaves: stateBase == l.saves, Files: nsave + nstate})
+			}
+			if len(prof.Cores) > 0 {
+				// Most-used folders first: they become the default for new games.
+				sort.SliceStable(prof.Cores, func(i, j int) bool { return prof.Cores[i].Files > prof.Cores[j].Files })
+				dl.Profiles = append(dl.Profiles, prof)
 			}
 		}
 	}
+	ads, _ := profiles.Adapters(deviceID, dl.Profiles)
 	for s := range sysSet {
 		dl.Systems = append(dl.Systems, s)
 	}
@@ -509,6 +519,8 @@ func detectDevice(deviceID, root string, apps []string) (Device, []db.Adapter) {
 	}
 	return dl, ads
 }
+
+var _ = adapter.ParseCompanions
 
 // existsExact reports whether rel exists under root with exactly this case
 // for every path segment (device layouts are case-sensitive on Linux even

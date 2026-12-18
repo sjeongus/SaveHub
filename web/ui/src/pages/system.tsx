@@ -14,6 +14,7 @@ import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/segmented";
 
 function Cover({ g }: { g: GameRow }) {
   if (g.cover_url) return <img src={g.cover_url} alt="" className="size-14 shrink-0 rounded-xl object-cover shadow" />;
@@ -25,7 +26,7 @@ function Cover({ g }: { g: GameRow }) {
   );
 }
 
-function GameCard({ device, g, apps }: { device: string; g: GameRow; apps: { id: string; name: string }[] }) {
+function GameCard({ device, g, apps, mode }: { device: string; g: GameRow; apps: { id: string; name: string }[]; mode: string }) {
   const qc = useQueryClient();
   const m = useMutation({
     mutationFn: (b: { battery: boolean; states: boolean; prefer?: string; reset?: boolean }) =>
@@ -54,6 +55,15 @@ function GameCard({ device, g, apps }: { device: string; g: GameRow; apps: { id:
             ) : (
               <Badge variant="outline">Not on device</Badge>
             )}
+            {g.override ? (
+              g.policy.battery || g.policy.states ? (
+                <Badge variant="default">Picked</Badge>
+              ) : (
+                <Badge variant="warning">Turned off here</Badge>
+              )
+            ) : g.policy.battery || g.policy.states ? (
+              <Badge variant="secondary">Via whole system</Badge>
+            ) : null}
             {g.has_conflict && (
               <Badge variant="destructive">
                 <AlertTriangle /> Conflict
@@ -76,13 +86,15 @@ function GameCard({ device, g, apps }: { device: string; g: GameRow; apps: { id:
         </span>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-3">
+        <Tooltip content={mode === "all" ? "Turn off to leave this game out of the whole-system sync" : "Turn on to sync this game's saves to this device"}>
+          <label className="flex items-center gap-2 text-xs">
+            <Save className="size-3.5 text-muted-foreground" /> Saves
+            <Switch checked={g.policy.battery} disabled={m.isPending} onCheckedChange={(v) => m.mutate({ battery: v, states: v ? g.policy.states : false })} />
+          </label>
+        </Tooltip>
         <label className="flex items-center gap-2 text-xs">
-          <Save className="size-3.5 text-muted-foreground" />
-          <Switch checked={g.policy.battery} disabled={m.isPending} onCheckedChange={(v) => m.mutate({ battery: v, states: g.policy.states })} />
-        </label>
-        <label className="flex items-center gap-2 text-xs">
-          <Layers3 className="size-3.5 text-muted-foreground" />
-          <Switch checked={g.policy.states} disabled={m.isPending} onCheckedChange={(v) => m.mutate({ battery: g.policy.battery, states: v })} />
+          <Layers3 className="size-3.5 text-muted-foreground" /> States
+          <Switch checked={g.policy.states} disabled={m.isPending} onCheckedChange={(v) => m.mutate({ battery: g.policy.battery || v, states: v })} />
         </label>
         {apps.length > 1 && g.policy.battery && (
           <Select
@@ -112,8 +124,8 @@ export function SystemPage() {
   const card = dev.data?.systems.find((s) => s.id === sys);
   const apps = data?.apps || [];
   const sysMut = useMutation({
-    mutationFn: (b: { battery: boolean; states: boolean; prefer?: string }) =>
-      api.subscribe({ device_id: id, system_id: sys, sync_battery: b.battery, sync_states: b.states, mode: b.battery || b.states ? "include" : "", prefer_core: b.prefer ?? card?.policy.prefer_core }),
+    mutationFn: (b: { battery: boolean; states: boolean; prefer?: string; clear?: boolean }) =>
+      api.subscribe({ device_id: id, system_id: sys, sync_battery: b.battery, sync_states: b.states, mode: b.battery || b.states ? "include" : "", prefer_core: b.prefer ?? card?.policy.prefer_core, clear_games: b.clear }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["device", id] });
       qc.invalidateQueries({ queryKey: ["system", id] });
@@ -130,14 +142,34 @@ export function SystemPage() {
         actions={
           card && (
             <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card/60 px-3 py-2">
-              <label className="flex items-center gap-2 text-sm">
-                <Save className="size-4 text-muted-foreground" /> Saves
-                <Switch checked={card.policy.battery} onCheckedChange={(v) => sysMut.mutate({ battery: v, states: card.policy.states })} />
-              </label>
-              <label className="flex items-center gap-2 text-sm">
-                <Layers3 className="size-4 text-muted-foreground" /> States
-                <Switch checked={card.policy.states} onCheckedChange={(v) => sysMut.mutate({ battery: card.policy.battery, states: v })} />
-              </label>
+              <Segmented
+                className="w-72"
+                value={card.mode}
+                onChange={(m) =>
+                  m === "all"
+                    ? sysMut.mutate({ battery: true, states: card.policy.states || !card.rule_exists })
+                    : m === "pick"
+                      ? sysMut.mutate({ battery: false, states: false })
+                      : sysMut.mutate({ battery: false, states: false, clear: true })
+                }
+                options={[
+                  { value: "all", label: "All games" },
+                  { value: "pick", label: "Pick games" },
+                  { value: "off", label: "Off" },
+                ]}
+              />
+              {card.mode === "all" && (
+                <>
+                  <label className="flex items-center gap-2 text-sm">
+                    <Save className="size-4 text-muted-foreground" /> Saves
+                    <Switch checked={card.policy.battery} onCheckedChange={(v) => sysMut.mutate({ battery: v, states: card.policy.states })} />
+                  </label>
+                  <label className="flex items-center gap-2 text-sm">
+                    <Layers3 className="size-4 text-muted-foreground" /> States
+                    <Switch checked={card.policy.states} onCheckedChange={(v) => sysMut.mutate({ battery: card.policy.battery, states: v })} />
+                  </label>
+                </>
+              )}
               {apps.length > 1 && (
                 <Select
                   value={card.policy.prefer_core || "auto"}
@@ -149,6 +181,13 @@ export function SystemPage() {
           )
         }
       />
+      {card && (
+        <div className="mb-5 rounded-xl border bg-accent/30 px-4 py-3 text-sm text-accent-foreground">
+          {card.mode === "all" && `Every ${data?.system.display_name || sys} game syncs to this device. Turn a game off below to leave it out.`}
+          {card.mode === "pick" && `Only the games you turn on below sync to this device (${card.picked} so far).`}
+          {card.mode === "off" && `Nothing syncs. Choose “All games”, or “Pick games” and turn on the ones you want.`}
+        </div>
+      )}
       {isLoading ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {[0, 1, 2, 3, 4, 5].map((i) => (
@@ -161,7 +200,7 @@ export function SystemPage() {
         </EmptyState>
       ) : (
         <motion.div variants={stagger.container} initial="hidden" animate="show" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {data?.games.map((g) => <GameCard key={g.id} device={id} g={g} apps={apps} />)}
+          {data?.games.map((g) => <GameCard key={g.id} device={id} g={g} apps={apps} mode={card?.mode || "off"} />)}
         </motion.div>
       )}
       <div className="hidden">

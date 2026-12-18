@@ -66,6 +66,7 @@ type Device struct {
 	Kind              string         `json:"kind"`              // "device" | "shared"
 	Members           []string       `json:"members,omitempty"` // shared group: Syncthing device IDs
 	Icon              string         `json:"icon,omitempty"`    // UI form factor; "" = guessed
+	OS                string         `json:"os,omitempty"`      // operating system; "" = guessed
 }
 
 // IsShared reports an adopted multi-device folder group.
@@ -322,16 +323,16 @@ func StemsForGame(ctx context.Context, q DBTX, g Game) ([]string, error) {
 
 func scanDevice(sc interface{ Scan(...any) error }) (Device, error) {
 	var d Device
-	var fid, members, icon sql.NullString
-	err := sc.Scan(&d.ID, &d.DisplayName, &fid, &d.RootPath, &d.Kind, &members, &icon)
-	d.SyncthingFolderID, d.Icon = fid.String, icon.String
+	var fid, members, icon, osName sql.NullString
+	err := sc.Scan(&d.ID, &d.DisplayName, &fid, &d.RootPath, &d.Kind, &members, &icon, &osName)
+	d.SyncthingFolderID, d.Icon, d.OS = fid.String, icon.String, osName.String
 	if members.String != "" {
 		d.Members = strings.Split(members.String, ",")
 	}
 	return d, err
 }
 
-const deviceCols = `id, display_name, syncthing_folder_id, root_path, kind, members, icon`
+const deviceCols = `id, display_name, syncthing_folder_id, root_path, kind, members, icon, os`
 
 func ListDevices(ctx context.Context, q DBTX) ([]Device, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+deviceCols+` FROM devices ORDER BY id`)
@@ -967,6 +968,12 @@ func UpdateSplitJob(ctx context.Context, q DBTX, id int64, status, message strin
 }
 
 // SetDeviceLook updates a device's display name and/or icon.
+// SetDeviceOS records a device's operating system.
+func SetDeviceOS(ctx context.Context, q DBTX, id, osName string) error {
+	_, err := q.ExecContext(ctx, `UPDATE devices SET os=? WHERE id=?`, osName, id)
+	return err
+}
+
 func SetDeviceLook(ctx context.Context, q DBTX, id, name, icon string) error {
 	if name != "" {
 		if _, err := q.ExecContext(ctx, `UPDATE devices SET display_name=? WHERE id=?`, name, id); err != nil {

@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { Link, useParams } from "react-router";
-import { motion } from "motion/react";
+import { Link, useNavigate, useParams } from "react-router";
+import { AnimatePresence, motion } from "motion/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowRightLeft, FolderSync, Gamepad2, Loader2, RefreshCw, Save, Layers3, Users, ShieldAlert, Clock3 } from "lucide-react";
+import { ChevronRight, ArrowRightLeft, FolderSync, Gamepad2, Loader2, RefreshCw, Save, Layers3, Users, ShieldAlert, Clock3 } from "lucide-react";
 import { api, type DeviceDetail, type SystemCard } from "@/lib/api";
 import { stagger } from "@/lib/motion";
 import { cn } from "@/lib/utils";
@@ -13,6 +13,9 @@ import { SystemTile } from "@/components/icons/systems";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { Segmented } from "@/components/ui/segmented";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { AppsEditor } from "@/pages/apps";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Progress } from "@/components/ui/progress";
@@ -20,24 +23,39 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 
 function SystemCardView({ device, s }: { device: string; s: SystemCard }) {
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const m = useMutation({
-    mutationFn: (next: { battery: boolean; states: boolean }) =>
+    mutationFn: (b: { battery: boolean; states: boolean; mode: string; clear?: boolean }) =>
       api.subscribe({
         device_id: device,
         system_id: s.id,
-        sync_battery: next.battery,
-        sync_states: next.states,
-        mode: next.battery || next.states ? "include" : "",
+        sync_battery: b.battery,
+        sync_states: b.states,
+        mode: b.mode,
         prefer_core: s.policy.prefer_core,
+        clear_games: b.clear,
       }),
-    onSuccess: (_, next) => {
+    onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["device", device] });
+      qc.invalidateQueries({ queryKey: ["system", device] });
       qc.invalidateQueries({ queryKey: ["overview"] });
-      toast.success(`${s.display_name}: ${next.battery || next.states ? "syncing" : "not syncing"}`);
     },
     onError: (e: Error) => toast.error(e.message),
   });
-  const on = s.policy.battery || s.policy.states;
+  const setMode = (mode: "all" | "pick" | "off") => {
+    if (mode === "all") {
+      m.mutate({ battery: true, states: s.policy.states || !s.rule_exists, mode: "include" });
+      toast.success(`${s.display_name}: every game syncs`);
+    } else if (mode === "pick") {
+      m.mutate({ battery: false, states: false, mode: "" });
+      navigate(`/devices/${encodeURIComponent(device)}/systems/${s.id}`);
+      toast("Pick the games this device should sync");
+    } else {
+      m.mutate({ battery: false, states: false, mode: "", clear: true });
+      toast.success(`${s.display_name}: not syncing`);
+    }
+  };
+  const total = s.games;
   return (
     <motion.div variants={stagger.item} whileHover={s.supported ? { y: -3 } : undefined} className="h-full">
       <div className={cn("group relative flex h-full flex-col rounded-2xl border bg-card/70 p-4 transition", s.supported ? "hover:border-primary/40 hover:shadow-lg" : "opacity-55")}>
@@ -47,30 +65,62 @@ function SystemCardView({ device, s }: { device: string; s: SystemCard }) {
             <div className="truncate font-semibold">{s.display_name}</div>
             <div className="truncate text-xs text-muted-foreground">{s.supported ? (s.apps || []).join(" · ") : "No app for this system on this device"}</div>
           </div>
+          {s.supported && <ChevronRight className="size-4 text-muted-foreground opacity-0 transition group-hover:opacity-100" />}
         </Link>
-        <div className="mt-4 flex items-center gap-3 text-xs text-muted-foreground">
-          <span className="flex items-center gap-1">
-            <Gamepad2 className="size-3.5" />
-            {s.games_on_device}/{s.games} on device
-          </span>
-          {on && <Badge variant="success" className="ml-auto">Syncing</Badge>}
+        <div className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Gamepad2 className="size-3.5" />
+          {s.games_on_device} of {total} game{total === 1 ? "" : "s"} on this device
         </div>
         {s.supported && (
-          <div className="mt-3 grid grid-cols-2 gap-2 border-t pt-3">
-            <label className="flex items-center justify-between gap-2 rounded-lg bg-muted/50 px-2.5 py-1.5 text-xs">
-              <span className="flex items-center gap-1.5">
-                <Save className="size-3.5" /> Saves
-              </span>
-              <Switch checked={s.policy.battery} disabled={m.isPending} onCheckedChange={(v) => m.mutate({ battery: v, states: s.policy.states })} />
-            </label>
-            <Tooltip content="Save states only move between identical emulator cores">
-              <label className="flex items-center justify-between gap-2 rounded-lg bg-muted/50 px-2.5 py-1.5 text-xs">
-                <span className="flex items-center gap-1.5">
-                  <Layers3 className="size-3.5" /> States
-                </span>
-                <Switch checked={s.policy.states} disabled={m.isPending} onCheckedChange={(v) => m.mutate({ battery: s.policy.battery, states: v })} />
-              </label>
-            </Tooltip>
+          <div className="mt-3 space-y-3 border-t pt-3">
+            <Segmented
+              value={s.mode}
+              onChange={setMode}
+              disabled={m.isPending}
+              options={[
+                { value: "all", label: "All games" },
+                { value: "pick", label: "Pick games" },
+                { value: "off", label: "Off" },
+              ]}
+            />
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div key={s.mode} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.15 }}>
+                {s.mode === "all" && (
+                  <div className="space-y-2">
+                    <div className="text-xs text-muted-foreground">
+                      Every {s.display_name} game syncs{s.excluded > 0 ? `, except ${s.excluded} you turned off` : ""}.
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="flex items-center justify-between gap-2 rounded-lg bg-muted/50 px-2.5 py-1.5 text-xs">
+                        <span className="flex items-center gap-1.5">
+                          <Save className="size-3.5" /> Saves
+                        </span>
+                        <Switch checked={s.policy.battery} disabled={m.isPending} onCheckedChange={(v) => m.mutate({ battery: v, states: s.policy.states, mode: v || s.policy.states ? "include" : "" })} />
+                      </label>
+                      <Tooltip content="Save states only move between identical emulator cores">
+                        <label className="flex items-center justify-between gap-2 rounded-lg bg-muted/50 px-2.5 py-1.5 text-xs">
+                          <span className="flex items-center gap-1.5">
+                            <Layers3 className="size-3.5" /> States
+                          </span>
+                          <Switch checked={s.policy.states} disabled={m.isPending} onCheckedChange={(v) => m.mutate({ battery: s.policy.battery, states: v, mode: v || s.policy.battery ? "include" : "" })} />
+                        </label>
+                      </Tooltip>
+                    </div>
+                  </div>
+                )}
+                {s.mode === "pick" && (
+                  <Link to={`/devices/${encodeURIComponent(device)}/systems/${s.id}`} className="flex items-center justify-between rounded-lg bg-primary/10 px-3 py-2 text-xs text-primary transition hover:bg-primary/15">
+                    <span>
+                      <b>{s.picked}</b> of {total} game{total === 1 ? "" : "s"} picked
+                    </span>
+                    <span className="flex items-center gap-1">
+                      Choose games <ChevronRight className="size-3.5" />
+                    </span>
+                  </Link>
+                )}
+                {s.mode === "off" && <div className="text-xs text-muted-foreground">Nothing from {s.display_name} syncs to this device.</div>}
+              </motion.div>
+            </AnimatePresence>
           </div>
         )}
       </div>
@@ -221,9 +271,6 @@ export function DevicePage() {
                 <ArrowRightLeft /> Move a device out
               </Button>
             )}
-            <Button variant="outline" onClick={() => detect.mutate()} disabled={detect.isPending}>
-              {detect.isPending ? <Loader2 className="animate-spin" /> : <FolderSync />} Detect layout
-            </Button>
             <Button variant="secondary" onClick={() => rescan.mutate()} disabled={rescan.isPending}>
               <RefreshCw className={cn(rescan.isPending && "animate-spin")} /> Rescan
             </Button>
@@ -235,11 +282,32 @@ export function DevicePage() {
           These devices still share one folder, so they all receive the same saves. SaveHub keeps a history of every change and catches conflicts. Move a device out to choose its systems on its own.
         </div>
       )}
-      <motion.div variants={stagger.container} initial="hidden" animate="show" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-        {data.systems.map((s) => (
-          <SystemCardView key={s.id} device={d.id} s={s} />
-        ))}
-      </motion.div>
+      <Tabs defaultValue="systems">
+        <TabsList className="mb-6">
+          <TabsTrigger value="systems">
+            <Gamepad2 /> Systems & games
+          </TabsTrigger>
+          <TabsTrigger value="apps">
+            <FolderSync /> Apps & folders
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="systems">
+          {supported.length === 0 ? (
+            <div className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">
+              No apps configured for this device yet. Open <b>Apps & folders</b> to choose what it runs.
+            </div>
+          ) : (
+            <motion.div variants={stagger.container} initial="hidden" animate="show" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              {data.systems.map((s) => (
+                <SystemCardView key={s.id} device={d.id} s={s} />
+              ))}
+            </motion.div>
+          )}
+        </TabsContent>
+        <TabsContent value="apps">
+          <AppsEditor device={d.id} />
+        </TabsContent>
+      </Tabs>
       <SplitDialog d={data} open={splitOpen} onOpenChange={setSplitOpen} />
     </>
   );

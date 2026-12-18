@@ -218,6 +218,11 @@ type systemCard struct {
 	Games      int       `json:"games"` // registered games of this system
 	OnDevice   int       `json:"games_on_device"`
 	Supported  bool      `json:"supported"` // device has an app for it
+	// Mode: "all" (system rule on; Excluded games opted out), "pick" (only
+	// Picked games), or "off".
+	Mode     string `json:"mode"`
+	Picked   int    `json:"picked"`
+	Excluded int    `json:"excluded"`
 }
 
 // deviceDetail powers the device page: device + its systems.
@@ -254,11 +259,30 @@ func (s *Server) deviceDetail(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		gameSys := map[string]string{}
+		for _, g := range games {
+			gameSys[g.ID] = g.SystemID
+		}
 		for _, sb := range subs {
 			if sb.SystemID == sy.ID && sb.GameID == "" {
 				c.RuleExists = true
 				c.Policy = db.Policy{Battery: sb.Mode == "include" && sb.SyncBattery, States: sb.Mode == "include" && sb.SyncStates, PreferCore: sb.PreferCore, Source: "system"}
 			}
+			if sb.GameID != "" && gameSys[sb.GameID] == sy.ID {
+				if sb.Mode == "include" && (sb.SyncBattery || sb.SyncStates) {
+					c.Picked++
+				} else {
+					c.Excluded++
+				}
+			}
+		}
+		switch {
+		case c.Policy.Battery || c.Policy.States:
+			c.Mode = "all"
+		case c.Picked > 0:
+			c.Mode = "pick"
+		default:
+			c.Mode = "off"
 		}
 		if !c.Supported && c.Games == 0 {
 			continue

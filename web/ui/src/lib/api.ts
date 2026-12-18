@@ -42,6 +42,26 @@ export type SystemCard = {
   games: number;
   games_on_device: number;
   supported: boolean;
+  mode: "all" | "pick" | "off";
+  picked: number;
+  excluded: number;
+};
+
+export type ProfileCore = { dir: string; core: string; systems: string[]; ext: string; companions: string; states_with_saves: boolean; files?: number };
+export type Profile = { id?: number; layout: string; base: string; cores: ProfileCore[] };
+export type LayoutDef = { id: string; name: string; description: string; saves: string; states: string; flat: boolean; platforms: string[]; available: boolean };
+export type DeviceApps = {
+  os: string;
+  os_guessed: boolean;
+  oses: { id: string; name: string }[];
+  profiles: Profile[];
+  suggestion: Profile[];
+  unknown_folders: string[] | null;
+  layouts: LayoutDef[];
+  catalog: { dir: string; core: string; systems: string[]; companions?: string }[];
+  systems: { id: string; display_name: string }[];
+  folders: DeviceFolder[] | null;
+  manual_adapters: { id: number; system_id: string; core_name: string; battery_template: string }[];
 };
 
 export type DeviceDetail = {
@@ -152,7 +172,10 @@ export const api = {
     mode: string;
     prefer_core?: string;
     delete_files?: boolean;
+    clear_games?: boolean;
   }) => call("PUT", "/api/subscriptions", body),
+  apps: (id: string) => call<DeviceApps>("GET", `/api/devices/${encodeURIComponent(id)}/apps`),
+  saveApps: (id: string, body: { os?: string; profiles?: Profile[] }) => call("PUT", `/api/devices/${encodeURIComponent(id)}/apps`, body),
   activity: () => call<Activity[]>("GET", "/api/activity"),
   unmatched: () => call<{ device_id: string; rel_path: string; system_id?: string; stem?: string; reason: string; last_seen: number }[]>("GET", "/api/unmatched"),
   games: () => call<Game[]>("GET", "/api/games"),

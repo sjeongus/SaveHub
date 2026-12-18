@@ -1,4 +1,5 @@
-import { NavLink, Outlet, useLocation, Link } from "react-router";
+import { Component, type ReactNode } from "react";
+import { NavLink, useLocation, useOutlet, Link } from "react-router";
 import { AnimatePresence, motion } from "motion/react";
 import { useQuery } from "@tanstack/react-query";
 import { Activity, AlertTriangle, Cpu, Settings2, MonitorSmartphone, ChevronRight } from "lucide-react";
@@ -28,8 +29,34 @@ function HealthDot({ ok, label, detail }: { ok: boolean; label: string; detail: 
   );
 }
 
+/** Catches render errors so a broken page shows a message instead of nothing. */
+class PageBoundary extends Component<{ children: ReactNode; resetKey: string }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  componentDidUpdate(prev: { resetKey: string }) {
+    if (prev.resetKey !== this.props.resetKey && this.state.error) this.setState({ error: null });
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="rounded-2xl border border-destructive/40 bg-destructive/10 p-6 text-sm">
+          <div className="mb-1 font-semibold text-destructive">This page hit an error</div>
+          <div className="mb-4 font-mono text-xs text-muted-foreground">{this.state.error.message}</div>
+          <button className="rounded-lg bg-secondary px-3 py-1.5 text-xs" onClick={() => this.setState({ error: null })}>
+            Try again
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export function Layout() {
   const location = useLocation();
+  const outlet = useOutlet();
   const health = useQuery({ queryKey: ["health"], queryFn: api.health, refetchInterval: 15000 });
   const overview = useQuery({ queryKey: ["overview"], queryFn: api.overview, refetchInterval: 10000 });
   const conflicts = overview.data?.stats.open_conflicts ?? 0;
@@ -68,15 +95,15 @@ export function Layout() {
         </div>
       </header>
       <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
-        <AnimatePresence mode="wait">
+        <AnimatePresence mode="popLayout" initial={false}>
           <motion.div
             key={location.pathname}
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -6 }}
+            exit={{ opacity: 0, transition: { duration: 0.08 } }}
             transition={{ duration: 0.22, ease: "easeOut" }}
           >
-            <Outlet />
+            <PageBoundary resetKey={location.pathname}>{outlet}</PageBoundary>
           </motion.div>
         </AnimatePresence>
       </main>
