@@ -144,6 +144,19 @@ func StripROMExt(stem string) string {
 	return stem
 }
 
+var accentFold = strings.NewReplacer(
+	"á", "a", "à", "a", "â", "a", "ä", "a", "ã", "a", "å", "a", "Á", "A", "À", "A", "Â", "A", "Ä", "A",
+	"é", "e", "è", "e", "ê", "e", "ë", "e", "É", "E", "È", "E", "Ê", "E", "Ë", "E",
+	"í", "i", "ì", "i", "î", "i", "ï", "i", "Í", "I",
+	"ó", "o", "ò", "o", "ô", "o", "ö", "o", "õ", "o", "Ó", "O", "Ö", "O",
+	"ú", "u", "ù", "u", "û", "u", "ü", "u", "Ú", "U", "Ü", "U",
+	"ñ", "n", "Ñ", "N", "ç", "c", "Ç", "C", "ß", "ss",
+)
+
+// FoldAccents replaces common accented Latin letters with plain ones
+// ("Pokémon" -> "Pokemon"), so titles and ROM filenames compare equal.
+func FoldAccents(s string) string { return accentFold.Replace(s) }
+
 // tagRe matches dump/region/language/revision tags that do not change which
 // game (and save format) a ROM is: (USA), (Europe), (En,Ja), (Rev 1), [!], (U).
 var tagRe = regexp.MustCompile(`(?i)\s*(\((usa|europe|japan|world|korea|asia|australia|brazil|canada|china|france|germany|italy|spain|sweden|netherlands|u|e|j|ue|uj|jue|en|ja|fr|de|es|it|[a-z]{2}(,[a-z]{2})+|rev ?[0-9a-z.]+|v[0-9.]+|disc ?[0-9]+)` +
@@ -154,7 +167,7 @@ var tagRe = regexp.MustCompile(`(?i)\s*(\((usa|europe|japan|world|korea|asia|aus
 // removed, case and punctuation ignored. "(Disc 1)" is kept so multi-disc
 // games stay separate; anything else in brackets (e.g. "(Hack)") is kept.
 func GameKey(stem string) string {
-	s := StripROMExt(stem)
+	s := FoldAccents(StripROMExt(stem))
 	disc := ""
 	if m := regexp.MustCompile(`(?i)\(disc ?([0-9]+)\)`).FindStringSubmatch(s); m != nil {
 		disc = "disc" + m[1]

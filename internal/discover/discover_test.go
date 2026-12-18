@@ -141,7 +141,7 @@ func TestDiscoverAppProfiles(t *testing.T) {
 	var pd, ra bool
 	for _, a := range ads {
 		if a.CoreName == "pokedaisy" && a.SystemID == "gba" && a.BatteryTemplate == "pokedaisy/saves/{stem}{ext}" &&
-			a.StateTemplate == "pokedaisy/states/{crc32}/ss{slotn}" && a.BatteryExt == ".sav" {
+			a.StateTemplate == "pokedaisy/states/{crc32}/{pdslot}" && a.BatteryExt == ".sav" {
 			pd = true
 		}
 		if a.CoreName == "mgba" && a.BatteryTemplate == "retroarch/saves/mGBA/{stem}{ext}" {

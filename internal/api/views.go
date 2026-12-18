@@ -12,6 +12,7 @@ import (
 	"savehub/internal/catalog"
 	"savehub/internal/companion"
 	"savehub/internal/db"
+	"savehub/internal/profiles"
 )
 
 // GuessIcon picks a form-factor icon from a device's name.
@@ -332,6 +333,7 @@ func (s *Server) deviceDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"device": d, "icon": GuessIcon(d), "systems": cards, "adapters": adapterViews, "member_names": members, "apps": fam,
+		"os":       effectiveOS(d),
 		"deferred": s.e.Deferred()[id], "disabled": s.e.Disabled()[id],
 		"companion": companion.GetStatus(ctx, q, id),
 	})
@@ -364,6 +366,14 @@ func appFamily(core, battery string) string {
 		return "muOS"
 	}
 	return "RetroArch"
+}
+
+// effectiveOS is the device's chosen OS, or the guess from its name.
+func effectiveOS(d db.Device) string {
+	if d.OS != "" {
+		return d.OS
+	}
+	return profiles.GuessOS(d.DisplayName + " " + d.ID)
 }
 
 func appName(core string) string {

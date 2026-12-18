@@ -199,3 +199,26 @@ func TestCompanions(t *testing.T) {
 		}
 	}
 }
+
+func TestPokedaisySlots(t *testing.T) {
+	a := db.Adapter{SystemID: "gba", CoreName: "pokedaisy", BatteryExt: ".sav", BatteryTemplate: "saves/{stem}{ext}",
+		StateTemplate: "states/{crc32}/{pdslot}", StateThumbTemplate: "states/{crc32}/{pdslot}.png"}
+	m := NewMatcher([]db.Adapter{a})
+	for rel, want := range map[string]int{"states/4b3d4957/ss3": 3, "states/4b3d4957/resume": db.SlotAuto, "states/4B3D4957/ss0": 0} {
+		got, ok := m.Match(rel)
+		if !ok || got.Kind != KindState || got.Slot != want || got.CRC != "4B3D4957" {
+			t.Fatalf("%s: %+v %v", rel, got, ok)
+		}
+	}
+	if got, ok := m.Match("states/4b3d4957/resume.png"); !ok || got.Kind != KindThumb || got.Slot != db.SlotAuto {
+		t.Fatalf("resume thumbnail: %+v %v", got, ok)
+	}
+	for slot, want := range map[int]string{db.SlotAuto: "states/4b3d4957/resume", 7: "states/4b3d4957/ss7"} {
+		if rel, err := RenderVars(a.StateTemplate, Vars{CRC: "4B3D4957", Slot: slot}); err != nil || rel != want {
+			t.Fatalf("render %d: %q %v", slot, rel, err)
+		}
+	}
+	if _, err := RenderVars(a.StateTemplate, Vars{CRC: "4B3D4957", Slot: 12}); err == nil {
+		t.Fatal("slot 12 has no Pokedaisy file name")
+	}
+}

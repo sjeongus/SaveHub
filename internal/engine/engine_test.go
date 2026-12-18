@@ -729,8 +729,8 @@ func TestPokedaisyHandoff(t *testing.T) {
 		{DeviceID: "thor", SystemID: "gba", CoreName: "mgba", BatteryExt: ".srm", Priority: 50,
 			BatteryTemplate: "retroarch/saves/mGBA/{stem}{ext}", StateTemplate: "retroarch/states/mGBA/{stem}.state{slot}"},
 		{DeviceID: "thor", SystemID: "gba", CoreName: "pokedaisy", BatteryExt: ".sav", Priority: 1,
-			BatteryTemplate: "pokedaisy/saves/{stem}{ext}", StateTemplate: "pokedaisy/states/{crc32}/ss{slotn}",
-			StateThumbTemplate: "pokedaisy/states/{crc32}/ss{slotn}.png"},
+			BatteryTemplate: "pokedaisy/saves/{stem}{ext}", StateTemplate: "pokedaisy/states/{crc32}/{pdslot}",
+			StateThumbTemplate: "pokedaisy/states/{crc32}/{pdslot}.png"},
 	} {
 		_, err := db.UpsertAdapter(ctx, q, a)
 		must(t, err)
@@ -754,9 +754,9 @@ func TestPokedaisyHandoff(t *testing.T) {
 	// 2. Play on the Thor: Pokedaisy writes a new .sav, a dated backup and a state.
 	h.write("thor", pd, []byte("emerald-gym5"))
 	h.write("thor", "pokedaisy/saves/pokedaisy-backups/Pokemon Emerald.backup-20261218-101500.sav", []byte("emerald-gym3"))
-	h.write("thor", "pokedaisy/states/1F1C08FB/game.txt", []byte("Pokemon Emerald.gba\n"))
-	h.write("thor", "pokedaisy/states/1F1C08FB/ss1", []byte("pd-state-slot1"))
-	h.write("thor", "pokedaisy/states/1F1C08FB/ss1.png", pngBytes)
+	h.write("thor", "pokedaisy/states/1f1c08fb/game.txt", []byte("Pokemon Emerald.gba\n"))
+	h.write("thor", "pokedaisy/states/1f1c08fb/ss1", []byte("pd-state-slot1"))
+	h.write("thor", "pokedaisy/states/1f1c08fb/ss1.png", pngBytes)
 	h.e.RescanDevice("thor", true)
 	h.e.Drain(ctx)
 	// 3. Pick up on the RG35XXH exactly where we left off.
@@ -804,8 +804,8 @@ func TestPreferCoreCopiesIntoPokedaisyWhenMGBAExists(t *testing.T) {
 		{DeviceID: "thor", SystemID: "gba", CoreName: "mgba", BatteryExt: ".srm", Priority: 1000,
 			BatteryTemplate: "saves/mGBA/{stem}{ext}", StateTemplate: "states/mGBA/{stem}.state{slot}"},
 		{DeviceID: "thor", SystemID: "gba", CoreName: "pokedaisy", BatteryExt: ".sav", Priority: 900,
-			BatteryTemplate: "pokedaisy/saves/{stem}{ext}", StateTemplate: "pokedaisy/states/{crc32}/ss{slotn}",
-			StateThumbTemplate: "pokedaisy/states/{crc32}/ss{slotn}.png"},
+			BatteryTemplate: "pokedaisy/saves/{stem}{ext}", StateTemplate: "pokedaisy/states/{crc32}/{pdslot}",
+			StateThumbTemplate: "pokedaisy/states/{crc32}/{pdslot}.png"},
 	} {
 		_, err := db.UpsertAdapter(ctx, q, a)
 		must(t, err)

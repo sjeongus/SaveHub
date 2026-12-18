@@ -15,6 +15,7 @@ import (
 	"savehub/internal/adapter"
 	"savehub/internal/catalog"
 	"savehub/internal/db"
+	"savehub/internal/formats"
 	"savehub/internal/plugins"
 	"savehub/internal/validate"
 	"savehub/internal/vault"
@@ -348,6 +349,25 @@ func (e *Engine) learnCRC(ctx context.Context, d db.Device, rel, crc string, sys
 					hits = append(hits, g)
 				}
 			}
+			if len(hits) == 0 {
+				// game.txt holds a display title ("Pokémon Unbound"), not the ROM
+				// filename: compare by catalog.GameKey (accents, tags, case folded).
+				key := catalog.GameKey(name)
+				if games, err := db.ListGames(ctx, e.store.DB); err == nil && key != "" {
+					for _, g := range games {
+						if !containsStr(systems, g.SystemID) {
+							continue
+						}
+						stems, _ := db.StemsForGame(ctx, e.store.DB, g)
+						for _, st := range stems {
+							if catalog.GameKey(st) == key {
+								hits = append(hits, g)
+								break
+							}
+						}
+					}
+				}
+			}
 			if len(hits) == 1 && hits[0].RomCRC32 == "" {
 				if err := db.SetGameCRC(ctx, e.store.DB, hits[0].ID, crc); err == nil {
 					e.log.Info("learned ROM CRC32 from game.txt", "game", hits[0].ID, "crc32", crc)
@@ -488,6 +508,15 @@ func convType(k db.SaveKey) string {
 }
 
 func (e *Engine) toCanonical(a db.Adapter, saveType string, data []byte) ([]byte, error) {
+	if saveType == db.SaveBattery {
+		// Known container formats (RetroArch RZIP SaveRAM, DeSmuME .dsv footer)
+		// are unwrapped to the raw save. The original bytes stay in history.
+		if raw, kind, err := formats.Normalize(data); err == nil && kind != formats.Raw {
+			data = raw
+		} else if err != nil {
+			e.log.Warn("could not unwrap save container; keeping it as is", "err", err)
+		}
+	}
 	conv, err := plugins.Converter(a.ConverterID)
 	if err != nil || conv == nil {
 		return data, err
@@ -495,12 +524,22 @@ func (e *Engine) toCanonical(a db.Adapter, saveType string, data []byte) ([]byte
 	return conv.ToCanonical(data, plugins.ConvertRequest{SystemID: a.SystemID, SaveType: saveType, Core: a.CoreName, Ext: a.BatteryExt})
 }
 
-func (e *Engine) fromCanonical(a db.Adapter, saveType string, data []byte) ([]byte, error) {
+// fromCanonical encodes canonical bytes for a target. existing is the
+// target's current content (nil when absent).
+func (e *Engine) fromCanonical(a db.Adapter, saveType string, data, existing []byte) ([]byte, error) {
 	conv, err := plugins.Converter(a.ConverterID)
-	if err != nil || conv == nil {
-		return data, err
+	if err != nil {
+		return nil, err
 	}
-	return conv.FromCanonical(data, plugins.ConvertRequest{SystemID: a.SystemID, SaveType: saveType, Core: a.CoreName, Ext: a.BatteryExt})
+	if conv != nil {
+		if data, err = conv.FromCanonical(data, plugins.ConvertRequest{SystemID: a.SystemID, SaveType: saveType, Core: a.CoreName, Ext: a.BatteryExt}); err != nil {
+			return nil, err
+		}
+	}
+	if saveType == db.SaveBattery {
+		return formats.Encode(data, a.BatteryExt, existing)
+	}
+	return data, nil
 }
 
 func (e *Engine) resolveGame(ctx context.Context, mt adapter.Match) (db.Game, error) {
@@ -643,4 +682,13 @@ func kindOf(k db.SaveKey) validate.Kind {
 		return validate.State
 	}
 	return validate.Battery
+}
+
+func containsStr(xs []string, v string) bool {
+	for _, x := range xs {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }

@@ -18,7 +18,7 @@ func TestAdaptersFromProfiles(t *testing.T) {
 	want := map[string][2]string{
 		"gb|gambatte":   {"Saves/CurrentProfile/saves/Gambatte/{stem}{ext}", "Saves/CurrentProfile/states/Gambatte/{stem}.state{slot}"},
 		"gba|dir_gba":   {"retroarch/saves/GBA/{stem}{ext}", "retroarch/saves/GBA/{stem}.state{slot}"},
-		"gba|pokedaisy": {"pokedaisy/saves/{stem}{ext}", "pokedaisy/states/{crc32}/ss{slotn}"},
+		"gba|pokedaisy": {"pokedaisy/saves/{stem}{ext}", "pokedaisy/states/{crc32}/{pdslot}"},
 	}
 	for _, a := range ads {
 		if w, ok := want[a.SystemID+"|"+a.CoreName]; ok && (a.BatteryTemplate != w[0] || a.StateTemplate != w[1]) {

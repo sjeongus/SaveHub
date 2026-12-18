@@ -25,7 +25,7 @@ import (
 
 var crcRe = regexp.MustCompile(`^[0-9A-Fa-f]{8}$`)
 
-var placeholderRe = regexp.MustCompile(`\{(stem|ext|slot|slotn|core|crc32)\}`)
+var placeholderRe = regexp.MustCompile(`\{(stem|ext|slot|slotn|pdslot|core|crc32)\}`)
 
 // Template is a compiled path template.
 type Template struct {
@@ -87,6 +87,13 @@ func Compile(tmpl, ext, core string) (*Template, error) {
 			}
 			t.slotKind = "slotn"
 			b.WriteString(`(?P<slot>\d+)`)
+		case "pdslot":
+			// Pokedaisy: slots are "ss0".."ss9", the auto state is "resume".
+			if t.slotKind != "" {
+				return nil, fmt.Errorf("template %q has more than one slot placeholder", tmpl)
+			}
+			t.slotKind = "pdslot"
+			b.WriteString(`(?P<slot>ss\d|resume)`)
 		}
 		seen[name] = true
 		last = loc[1]
@@ -131,11 +138,13 @@ func (t *Template) Match(rel string) (Fields, bool) {
 }
 
 func parseSlot(s string) int {
-	switch s {
-	case "":
+	switch {
+	case s == "":
 		return 0
-	case ".auto":
+	case s == ".auto", s == "resume":
 		return db.SlotAuto
+	case strings.HasPrefix(s, "ss"):
+		s = s[2:]
 	}
 	n, err := strconv.Atoi(s)
 	if err != nil {
@@ -172,7 +181,18 @@ func RenderVars(tmpl string, v Vars) (string, error) {
 		case "{stem}":
 			return stem
 		case "{crc32}":
-			return strings.ToUpper(v.CRC)
+			// Frontends that key folders by ROM checksum (Pokedaisy) use
+			// lowercase hex; SaveHub stores it uppercase and matches either.
+			return strings.ToLower(v.CRC)
+		case "{pdslot}":
+			switch {
+			case slot == db.SlotAuto:
+				return "resume"
+			case slot >= 0 && slot <= 9:
+				return "ss" + strconv.Itoa(slot)
+			}
+			rerr = fmt.Errorf("slot %d has no Pokedaisy equivalent (ss0-ss9, resume)", slot)
+			return ""
 		case "{ext}":
 			return ext
 		case "{core}":

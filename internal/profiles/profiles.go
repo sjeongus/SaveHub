@@ -141,7 +141,7 @@ func (p Profile) Paths(c Core) (battery, state, thumb string, companions string)
 	}
 	battery = join(saveDir, "{stem}{ext}")
 	if p.Layout == "pokedaisy" {
-		state = join(p.Base, l.States, "{crc32}", "ss{slotn}")
+		state = join(p.Base, l.States, "{crc32}", "{pdslot}")
 		thumb = state + ".png"
 	} else {
 		state = join(stateDir, "{stem}.state{slot}")

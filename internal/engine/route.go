@@ -212,7 +212,8 @@ func (e *Engine) pushTo(ctx context.Context, d db.Device, a db.Adapter, game db.
 		return err
 	}
 	abs := filepath.Join(e.DeviceRoot(d), filepath.FromSlash(rel))
-	data, err := e.fromCanonical(a, convType(key), canonical)
+	current, _ := os.ReadFile(abs)
+	data, err := e.fromCanonical(a, convType(key), canonical, current)
 	if err != nil {
 		return fmt.Errorf("converter %s: %w", a.ConverterID, err)
 	}

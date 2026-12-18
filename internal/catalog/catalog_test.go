@@ -32,3 +32,9 @@ func TestGameKey(t *testing.T) {
 		t.Fatalf("gambatte entry: %+v", c)
 	}
 }
+
+func TestAccentsFold(t *testing.T) {
+	if GameKey("Pokémon Unbound") != GameKey("Pokemon Unbound") {
+		t.Fatal("accented title should match the plain ROM name")
+	}
+}

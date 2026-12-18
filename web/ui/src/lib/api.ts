@@ -102,6 +102,7 @@ export type DeviceDetail = {
   adapters: { id: number; system_id: string; core: string; app: string; battery_template: string; state_template: string; companions: string }[] | null;
   member_names: string[] | null;
   apps: string[];
+  os: string;
   deferred?: string;
   disabled?: string;
   companion?: CompanionStatus;

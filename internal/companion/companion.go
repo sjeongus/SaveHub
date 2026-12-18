@@ -275,7 +275,19 @@ func BuildPlan(ctx context.Context, store *db.Store, st *syncthing.Client, devic
 		p.GamesCount = len(gamesSeen)
 	}
 	if open, err := db.ListConflicts(ctx, q, db.StatusOpen); err == nil {
-		p.OpenConflicts = len(open)
+		// Only conflicts this device is part of: its own diverged copies, plus
+		// saves it syncs that are paused waiting for a decision.
+		mine := map[string]bool{}
+		if syncs, err := db.SyncStates(ctx, q, d.ID, ""); err == nil {
+			for _, s := range syncs {
+				mine[db.SaveKey{GameID: s.GameID, SaveType: s.SaveType, CoreName: s.CoreName, Slot: s.Slot}.String()] = true
+			}
+		}
+		for _, c := range open {
+			if c.DeviceID == d.ID || mine[c.SaveKey.String()] {
+				p.OpenConflicts++
+			}
+		}
 	}
 	replaces := map[string]string{}
 	if jobs, err := db.ListSplitJobs(ctx, q); err == nil {

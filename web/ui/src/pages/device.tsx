@@ -557,7 +557,7 @@ export function DevicePage() {
         }
         actions={
           <>
-            {d.kind !== "shared" && (
+            {d.kind !== "shared" && (data.companion?.paired || data.os === "android") && (
               <Button variant={data.companion?.paired ? "outline" : "default"} onClick={() => setCompanionOpen(true)}>
                 {data.companion?.paired && <span className="size-2 rounded-full bg-success" />}
                 <Smartphone className="size-4" />
