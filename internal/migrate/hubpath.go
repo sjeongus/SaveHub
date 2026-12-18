@@ -105,7 +105,13 @@ func (h HubPath) SyncthingPath(rel string) string {
 	return strings.TrimRight(h.Prefix, "/") + "/" + strings.TrimLeft(rel, "/")
 }
 
-func probeHubPath(ctx context.Context, st *syncthing.Client, devicesDir string) (string, bool) {
+// ProbeHubPath looks for devicesDir from Syncthing's side, trying extra
+// candidate paths (e.g. one the user typed) before the usual ones.
+func ProbeHubPath(ctx context.Context, st *syncthing.Client, devicesDir string, extra ...string) (string, bool) {
+	return probeHubPath(ctx, st, devicesDir, extra...)
+}
+
+func probeHubPath(ctx context.Context, st *syncthing.Client, devicesDir string, extra ...string) (string, bool) {
 	b := make([]byte, 6)
 	rand.Read(b)
 	name := ".savehub-probe-" + hex.EncodeToString(b)
@@ -131,7 +137,7 @@ func probeHubPath(ctx context.Context, st *syncthing.Client, devicesDir string) 
 			made = append(made, p)
 		}
 	}
-	candidates := []string{"/devices", "/config", "/var/syncthing", "/var/syncthing/devices", "/var/syncthing/Sync", "/data", "/sync", "/syncthing", "/srv/syncthing", "~"}
+	candidates := append(extra, "/devices", "/config", "/var/syncthing", "/var/syncthing/devices", "/var/syncthing/Sync", "/data", "/sync", "/syncthing", "/srv/syncthing", "~")
 	for _, c := range candidates {
 		for _, s := range subs {
 			want := path.Join(c, s, name)

@@ -417,3 +417,8 @@ func (c *Client) Raw(ctx context.Context, path string) (json.RawMessage, error) 
 	err := c.do(ctx, http.MethodGet, path, nil, &m)
 	return m, err
 }
+
+// Send issues a JSON request (PATCH/PUT/POST) against the REST API.
+func (c *Client) Send(ctx context.Context, method, path string, body any) error {
+	return c.send(ctx, method, path, body)
+}

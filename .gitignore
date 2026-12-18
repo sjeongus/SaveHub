@@ -19,3 +19,4 @@
 *.iml
 /android/keystore/
 /android/keystore.properties
+/packaging/windows/out/

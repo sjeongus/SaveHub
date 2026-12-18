@@ -19,6 +19,7 @@ import (
 	"savehub/internal/api"
 	"savehub/internal/config"
 	"savehub/internal/db"
+	"savehub/internal/desktop"
 	"savehub/internal/discover"
 	"savehub/internal/engine"
 	"savehub/internal/migrate"
@@ -60,6 +61,8 @@ Commands:
   add-alias      Map a filename stem to a game: --game --alias [--system]
   set-crc        Record a game's ROM CRC32: --game <id> --crc32 <8 hex digits>
   healthcheck    Exit 0 if GET /api/health on PORT succeeds (for Docker HEALTHCHECK).
+  find-syncthing   Print the GUI address and API key of a Syncthing set up on this PC (installer).
+  check-syncthing  Test a Syncthing for use by SaveHub: --url --api-key --devices [--server-path] (installer).
   version        Print the version.
 
 Configuration is read from environment variables (PORT, DB_PATH, DATA_DIR, DEVICES_DIR,
@@ -102,6 +105,10 @@ func main() {
 		err = addAlias(args)
 	case "healthcheck":
 		err = healthcheck()
+	case "find-syncthing":
+		err = findSyncthing()
+	case "check-syncthing":
+		err = checkSyncthing(args)
 	case "version":
 		fmt.Println(version)
 	case "help", "-h", "--help":
@@ -668,4 +675,27 @@ func splitList(s string) []string {
 		}
 	}
 	return out
+}
+
+// findSyncthing prints key=value lines for the Windows installer.
+func findSyncthing() error {
+	url, key, path := desktop.LocalSyncthing()
+	fmt.Printf("found=%v\nurl=%s\napi_key=%s\nconfig=%s\n", key != "", url, key, path)
+	return nil
+}
+
+// checkSyncthing tests a Syncthing for the Windows installer and prints key=value lines.
+func checkSyncthing(args []string) error {
+	fs := flag.NewFlagSet("check-syncthing", flag.ExitOnError)
+	url := fs.String("url", "", "Syncthing GUI address")
+	key := fs.String("api-key", "", "Syncthing API key")
+	devices := fs.String("devices", "", "folder for synced device files, as this PC sees it")
+	server := fs.String("server-path", "", "that folder as Syncthing sees it (optional)")
+	fs.Parse(args)
+	r := desktop.Check(context.Background(), strings.TrimSpace(*url), strings.TrimSpace(*key), strings.TrimSpace(*devices), strings.TrimSpace(*server))
+	fmt.Printf("ok=%v\nmessage=%s\ndevice_id=%s\nsyncthing_path=%s\n", r.OK, r.Message, r.DeviceID, r.SyncthingPath)
+	if !r.OK {
+		os.Exit(2)
+	}
+	return nil
 }
