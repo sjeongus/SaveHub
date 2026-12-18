@@ -26,7 +26,7 @@ function Cover({ g }: { g: GameRow }) {
   );
 }
 
-function GameCard({ device, g, apps, mode }: { device: string; g: GameRow; apps: { id: string; name: string }[]; mode: string }) {
+function GameCard({ device, g, apps, mode, systemApp }: { device: string; g: GameRow; apps: { id: string; name: string; default: boolean }[]; mode: string; systemApp: string }) {
   const qc = useQueryClient();
   const m = useMutation({
     mutationFn: (b: { battery: boolean; states: boolean; prefer?: string; reset?: boolean }) =>
@@ -38,11 +38,25 @@ function GameCard({ device, g, apps, mode }: { device: string; g: GameRow; apps:
         mode: b.reset ? "" : b.battery || b.states ? "include" : "exclude",
         prefer_core: b.prefer ?? g.policy.prefer_core,
       }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["system", device] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["system", device] });
+      qc.invalidateQueries({ queryKey: ["device", device] });
+      qc.invalidateQueries({ queryKey: ["pending"] });
+    },
     onError: (e: Error) => toast.error(e.message),
   });
   return (
-    <motion.div variants={stagger.item} layout className="group rounded-2xl border bg-card/70 p-4 transition hover:border-primary/40 hover:shadow-lg">
+    <motion.div variants={stagger.item} layout className="group relative rounded-2xl border bg-card/70 p-4 transition hover:border-primary/40 hover:shadow-lg">
+      {g.override && (
+        <Tooltip content="Follow the system setting again">
+          <button
+            className="absolute right-3 top-3 z-10 grid size-7 place-items-center rounded-lg text-muted-foreground transition hover:bg-accent hover:text-foreground"
+            onClick={() => m.mutate({ battery: false, states: false, reset: true })}
+          >
+            <RotateCcw className="size-3.5" />
+          </button>
+        </Tooltip>
+      )}
       <Link to={`/games/${encodeURIComponent(g.id)}`} className="flex items-center gap-3">
         <Cover g={g} />
         <div className="min-w-0 flex-1">
@@ -64,6 +78,7 @@ function GameCard({ device, g, apps, mode }: { device: string; g: GameRow; apps:
             ) : g.policy.battery || g.policy.states ? (
               <Badge variant="secondary">Via whole system</Badge>
             ) : null}
+            {g.pending && <Badge variant="warning">Not applied</Badge>}
             {g.has_conflict && (
               <Badge variant="destructive">
                 <AlertTriangle /> Conflict
@@ -98,18 +113,11 @@ function GameCard({ device, g, apps, mode }: { device: string; g: GameRow; apps:
         </label>
         {apps.length > 1 && g.policy.battery && (
           <Select
-            className="ml-auto"
+            className="ml-auto max-w-[11rem]"
             value={g.policy.prefer_core || "auto"}
             onValueChange={(v) => m.mutate({ battery: g.policy.battery, states: g.policy.states, prefer: v === "auto" ? "" : v })}
-            options={[{ value: "auto", label: "Same app as system" }, ...apps.map((a) => ({ value: a.id, label: `Play in ${a.name}` }))]}
+            options={[{ value: "auto", label: `As system (${systemApp})` }, ...apps.map((a) => ({ value: a.id, label: `Play in ${a.name}` }))]}
           />
-        )}
-        {g.override && (
-          <Tooltip content="Use the system setting again">
-            <button className={cn("rounded-md p-1 text-muted-foreground transition hover:bg-accent hover:text-foreground", apps.length <= 1 && "ml-auto")} onClick={() => m.mutate({ battery: false, states: false, reset: true })}>
-              <RotateCcw className="size-3.5" />
-            </button>
-          </Tooltip>
         )}
       </div>
     </motion.div>
@@ -129,7 +137,7 @@ export function SystemPage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["device", id] });
       qc.invalidateQueries({ queryKey: ["system", id] });
-      toast.success("Saved");
+      qc.invalidateQueries({ queryKey: ["pending"] });
     },
   });
   return (
@@ -174,7 +182,10 @@ export function SystemPage() {
                 <Select
                   value={card.policy.prefer_core || "auto"}
                   onValueChange={(v) => sysMut.mutate({ battery: card.policy.battery, states: card.policy.states, prefer: v === "auto" ? "" : v })}
-                  options={[{ value: "auto", label: "New games: automatic" }, ...apps.map((a) => ({ value: a.id, label: `New games → ${a.name}` }))]}
+                  options={[
+                    { value: "auto", label: `New games → ${card.default_app} (default)` },
+                    ...apps.filter((a) => a.name !== card.default_app).map((a) => ({ value: a.id, label: `New games → ${a.name}` })),
+                  ]}
                 />
               )}
             </div>
@@ -200,7 +211,16 @@ export function SystemPage() {
         </EmptyState>
       ) : (
         <motion.div variants={stagger.container} initial="hidden" animate="show" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {data?.games.map((g) => <GameCard key={g.id} device={id} g={g} apps={apps} mode={card?.mode || "off"} />)}
+          {data?.games.map((g) => (
+            <GameCard
+              key={g.id}
+              device={id}
+              g={g}
+              apps={apps}
+              mode={card?.mode || "off"}
+              systemApp={apps.find((a) => a.id === card?.policy.prefer_core)?.name || card?.default_app || "default"}
+            />
+          ))}
         </motion.div>
       )}
       <div className="hidden">

@@ -408,3 +408,55 @@ func mergeMeta(js string, add map[string]any) string {
 	b, _ := json.Marshal(m)
 	return string(b)
 }
+
+// SubChange is one subscription edit applied as part of a batch.
+type SubChange struct {
+	Sub         db.Subscription `json:"sub"`
+	ClearGames  bool            `json:"clear_games,omitempty"`  // with Sub.SystemID: drop per-game rules of that system first
+	DeleteFiles bool            `json:"delete_files,omitempty"` // remove now-unsubscribed saves from the device (verified in history first)
+}
+
+// ApplySubscriptions writes a batch of subscription edits, then fans out once
+// and rescans each affected device once ("Apply changes").
+func (e *Engine) ApplySubscriptions(ctx context.Context, changes []SubChange) error {
+	if e.cfg.DryRun {
+		return fmt.Errorf("DRY_RUN is enabled; subscription changes are disabled")
+	}
+	e.mu.Lock()
+	devices := map[string]bool{}
+	purge := map[string]bool{}
+	for _, c := range changes {
+		s := c.Sub
+		if s.DeviceID == "" || (s.SystemID == "" && s.GameID == "") {
+			e.mu.Unlock()
+			return fmt.Errorf("device_id and system_id or game_id are required")
+		}
+		if c.ClearGames && s.SystemID != "" {
+			if _, err := e.store.DB.ExecContext(ctx, `DELETE FROM subscriptions WHERE device_id=? AND game_id IN (SELECT id FROM games WHERE system_id=?)`, s.DeviceID, s.SystemID); err != nil {
+				e.mu.Unlock()
+				return err
+			}
+		}
+		if err := db.SetSubscription(ctx, e.store.DB, s); err != nil {
+			e.mu.Unlock()
+			return err
+		}
+		devices[s.DeviceID] = true
+		if c.DeleteFiles {
+			purge[s.DeviceID] = true
+		}
+	}
+	for dev := range purge {
+		if err := e.purgeUnsubscribed(ctx, dev); err != nil {
+			e.log.Error("unsubscribe cleanup", "device", dev, "err", err)
+		}
+	}
+	err := e.reconcileWhere(ctx, func(db.ActiveSave) bool { return true })
+	e.mu.Unlock()
+	for dev := range devices {
+		if _, rerr := e.RescanDevice(dev, true); rerr != nil {
+			e.log.Warn("rescan after apply", "device", dev, "err", rerr)
+		}
+	}
+	return err
+}

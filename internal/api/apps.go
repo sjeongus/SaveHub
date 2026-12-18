@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -57,9 +58,18 @@ func (s *Server) deviceApps(w http.ResponseWriter, r *http.Request) {
 	if saved == nil {
 		saved = []profiles.Profile{}
 	}
+	var staged []profiles.Profile
+	if pend, err := db.ListPending(ctx, q, d.ID); err == nil {
+		for _, p := range pend {
+			if p.Kind == "apps" {
+				staged = []profiles.Profile{}
+				json.Unmarshal([]byte(p.Payload), &staged)
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"os": osName, "os_guessed": guessed, "oses": profiles.OSes,
-		"profiles": saved, "suggestion": sugg.Profiles, "unknown_folders": sugg.Unknown,
+		"profiles": saved, "staged_profiles": staged, "suggestion": sugg.Profiles, "unknown_folders": sugg.Unknown,
 		"layouts": layouts, "catalog": profiles.Catalog(), "systems": systems,
 		"folders": d.Folders, "manual_adapters": manual,
 	})
@@ -69,6 +79,7 @@ func (s *Server) saveDeviceApps(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		OS       *string            `json:"os"`
 		Profiles []profiles.Profile `json:"profiles"`
+		Stage    bool               `json:"stage"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -89,6 +100,19 @@ func (s *Server) saveDeviceApps(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
+	}
+	if req.Profiles != nil && req.Stage {
+		if _, err := profiles.Adapters(id, req.Profiles); err != nil { // validate now, apply later
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		js, _ := json.Marshal(req.Profiles)
+		if err := db.StagePending(ctx, s.e.Store().DB, "apps", id, "apps", string(js)); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"staged": true})
+		return
 	}
 	if req.Profiles != nil {
 		if err := profiles.Save(ctx, s.e.Store(), id, req.Profiles); err != nil {

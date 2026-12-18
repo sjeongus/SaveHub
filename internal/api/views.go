@@ -55,6 +55,7 @@ type deviceCard struct {
 	Disabled    string   `json:"disabled,omitempty"`
 	MemberNames []string `json:"member_names,omitempty"`
 	Connected   *bool    `json:"connected,omitempty"`
+	Apps        []string `json:"apps"` // apps configured on the device (RetroArch, Pokedaisy, …)
 }
 
 type syncthingPeer struct {
@@ -82,7 +83,9 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 
 	peers, names := s.peers(ctx)
 	sysByDev := map[string]map[string]bool{}
+	appsByDev := map[string][]string{}
 	for _, a := range ads {
+		appsByDev[a.DeviceID] = appendUniq(appsByDev[a.DeviceID], appFamily(a.CoreName, a.BatteryTemplate))
 		if sysByDev[a.DeviceID] == nil {
 			sysByDev[a.DeviceID] = map[string]bool{}
 		}
@@ -103,7 +106,10 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	cards := []deviceCard{}
 	for _, d := range devs {
 		c := deviceCard{Device: d, Icon: GuessIcon(d), Games: len(gamesByDev[d.ID]), LastSync: last[d.ID],
-			Deferred: deferred[d.ID], Disabled: disabled[d.ID], Systems: []string{}}
+			Deferred: deferred[d.ID], Disabled: disabled[d.ID], Systems: []string{}, Apps: appsByDev[d.ID]}
+		if c.Apps == nil {
+			c.Apps = []string{}
+		}
 		for sys := range sysByDev[d.ID] {
 			c.Systems = append(c.Systems, sys)
 		}
@@ -220,9 +226,11 @@ type systemCard struct {
 	Supported  bool      `json:"supported"` // device has an app for it
 	// Mode: "all" (system rule on; Excluded games opted out), "pick" (only
 	// Picked games), or "off".
-	Mode     string `json:"mode"`
-	Picked   int    `json:"picked"`
-	Excluded int    `json:"excluded"`
+	Mode       string `json:"mode"`
+	Pending    bool   `json:"pending"`     // has staged, not yet applied edits
+	DefaultApp string `json:"default_app"` // app that gets new games when none is chosen
+	Picked     int    `json:"picked"`
+	Excluded   int    `json:"excluded"`
 }
 
 // deviceDetail powers the device page: device + its systems.
@@ -236,7 +244,7 @@ func (s *Server) deviceDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ads, _ := db.AdaptersForDevice(ctx, q, id)
-	subs, _ := db.ListSubscriptions(ctx, q, id)
+	subs, staged, _ := s.effectiveSubs(ctx, id)
 	games, _ := db.ListGames(ctx, q)
 	systems, _ := db.ListSystems(ctx, q)
 	sync, _ := db.SyncStates(ctx, q, id, "")
@@ -250,7 +258,13 @@ func (s *Server) deviceDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	cards := []systemCard{}
 	for _, sy := range systems {
-		c := systemCard{System: sy, Apps: apps[sy.ID], Supported: len(apps[sy.ID]) > 0}
+		c := systemCard{System: sy, Apps: apps[sy.ID], Supported: len(apps[sy.ID]) > 0, Pending: staged["system:"+sy.ID],
+			DefaultApp: appName(defaultCore(ads, sy.ID))}
+		for _, g := range games {
+			if g.SystemID == sy.ID && staged["game:"+g.ID] {
+				c.Pending = true
+			}
+		}
 		for _, g := range games {
 			if g.SystemID == sy.ID {
 				c.Games++
@@ -304,10 +318,46 @@ func (s *Server) deviceDetail(w http.ResponseWriter, r *http.Request) {
 	for _, m := range d.Members {
 		members = append(members, nameOr(names, m))
 	}
+	var fam []string
+	for _, a := range ads {
+		fam = appendUniq(fam, appFamily(a.CoreName, a.BatteryTemplate))
+	}
+	if fam == nil {
+		fam = []string{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"device": d, "icon": GuessIcon(d), "systems": cards, "adapters": adapterViews, "member_names": members,
+		"device": d, "icon": GuessIcon(d), "systems": cards, "adapters": adapterViews, "member_names": members, "apps": fam,
 		"deferred": s.e.Deferred()[id], "disabled": s.e.Disabled()[id],
 	})
+}
+
+// defaultCore is the app that receives a system's new games on a device when
+// no app is chosen: the highest-priority folder (see engine.batteryTargets).
+func defaultCore(ads []db.Adapter, sys string) string {
+	best := ""
+	bestP := 0
+	for _, a := range ads {
+		if a.SystemID != sys {
+			continue
+		}
+		if best == "" || a.Priority > bestP {
+			best, bestP = a.CoreName, a.Priority
+		}
+	}
+	return best
+}
+
+// appFamily names the frontend an adapter belongs to (for device-level chips).
+func appFamily(core, battery string) string {
+	switch {
+	case core == "pokedaisy":
+		return "Pokedaisy"
+	case strings.Contains(battery, "Saves/CurrentProfile/"):
+		return "OnionOS"
+	case strings.Contains(battery, "MUOS/save/"):
+		return "muOS"
+	}
+	return "RetroArch"
 }
 
 func appName(core string) string {
@@ -337,6 +387,7 @@ type gameRow struct {
 	LastSaved   int64     `json:"last_saved"`
 	Revisions   int       `json:"revisions"`
 	HasConflict bool      `json:"has_conflict"`
+	Pending     bool      `json:"pending"`
 	StatesCount int       `json:"states"`
 }
 
@@ -345,7 +396,7 @@ func (s *Server) deviceSystemGames(w http.ResponseWriter, r *http.Request) {
 	ctx := ctxOf(r)
 	q := s.e.Store().DB
 	id, sys := r.PathValue("id"), r.PathValue("sys")
-	subs, _ := db.ListSubscriptions(ctx, q, id)
+	subs, staged, _ := s.effectiveSubs(ctx, id)
 	games, _ := db.ListGames(ctx, q)
 	sync, _ := db.SyncStates(ctx, q, id, "")
 	open, _ := db.ListConflicts(ctx, q, db.StatusOpen)
@@ -362,7 +413,7 @@ func (s *Server) deviceSystemGames(w http.ResponseWriter, r *http.Request) {
 		if g.SystemID != sys {
 			continue
 		}
-		row := gameRow{gameView: gameView{Game: g, CoverURL: s.coverURL(g)}, Policy: db.EffectivePolicy(subs, id, g), OnDevice: onDev[g.ID], HasConflict: conf[g.ID]}
+		row := gameRow{gameView: gameView{Game: g, CoverURL: s.coverURL(g)}, Policy: db.EffectivePolicy(subs, id, g), OnDevice: onDev[g.ID], HasConflict: conf[g.ID], Pending: staged["game:"+g.ID]}
 		for _, sb := range subs {
 			if sb.GameID == g.ID {
 				row.Override = true
@@ -396,10 +447,11 @@ func (s *Server) deviceSystemGames(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ads, _ := db.AdaptersForDevice(ctx, q, id)
-	var apps []map[string]string
+	var apps []map[string]any
+	def := defaultCore(ads, sys)
 	for _, a := range ads {
 		if a.SystemID == sys {
-			apps = append(apps, map[string]string{"id": a.CoreName, "name": appName(a.CoreName)})
+			apps = append(apps, map[string]any{"id": a.CoreName, "name": appName(a.CoreName), "default": a.CoreName == def})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"system": map[string]string{"id": sys, "display_name": sysName}, "games": rows, "apps": apps})

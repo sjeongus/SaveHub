@@ -83,6 +83,15 @@ function DeviceTile({ d }: { d: DeviceCard }) {
               {d.kind === "shared" ? <Users className="size-3.5" /> : <Radio className="size-3.5" />}
               {statusLabel}
             </div>
+            {d.apps.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1">
+                {d.apps.map((a) => (
+                  <span key={a} className="rounded-md border bg-muted/50 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                    {a}
+                  </span>
+                ))}
+              </div>
+            )}
             {d.kind === "shared" && d.member_names && d.member_names.length > 0 && (
               <div className="mt-2 truncate text-xs text-muted-foreground">{d.member_names.join(" · ")}</div>
             )}

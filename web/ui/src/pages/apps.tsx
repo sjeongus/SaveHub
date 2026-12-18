@@ -253,17 +253,17 @@ export function AppsEditor({ device }: { device: string }) {
   const qc = useQueryClient();
   const { data, isLoading } = useQuery({ queryKey: ["apps", device], queryFn: () => api.apps(device) });
   const [draft, setDraft] = useState<Profile[] | null>(null);
+  const baseline = data ? (data.staged_profiles ?? data.profiles) : null;
   useEffect(() => {
-    if (data && draft === null) setDraft(clone(data.profiles));
-  }, [data, draft]);
-  const dirty = !!data && !!draft && JSON.stringify(draft) !== JSON.stringify(data.profiles);
+    if (baseline && draft === null) setDraft(clone(baseline));
+  }, [baseline, draft]);
+  const dirty = !!baseline && !!draft && JSON.stringify(draft) !== JSON.stringify(baseline);
   const save = useMutation({
-    mutationFn: () => api.saveApps(device, { profiles: draft! }),
+    mutationFn: () => api.saveApps(device, { profiles: draft!, stage: true }),
     onSuccess: async () => {
-      toast.success("Apps saved. SaveHub is rescanning this device.");
+      toast("Apps staged. Press Apply changes to use them.");
       await qc.invalidateQueries({ queryKey: ["apps", device] });
-      qc.invalidateQueries({ queryKey: ["device", device] });
-      qc.invalidateQueries({ queryKey: ["overview"] });
+      qc.invalidateQueries({ queryKey: ["pending"] });
       setDraft(null);
     },
     onError: (e: Error) => toast.error(e.message),
@@ -296,6 +296,11 @@ export function AppsEditor({ device }: { device: string }) {
         />
       </div>
 
+      {data.staged_profiles && (
+        <div className="flex items-center gap-2 rounded-xl border border-warning/40 bg-warning/10 px-4 py-2.5 text-sm text-warning">
+          <Info className="size-4" /> These app settings are staged. They take effect when you press <b>Apply changes</b>.
+        </div>
+      )}
       {data.suggestion.length > 0 && JSON.stringify(data.suggestion.map((p) => p.layout + p.base)) !== JSON.stringify(draft.map((p) => p.layout + p.base)) && (
         <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="flex flex-wrap items-center gap-3 rounded-2xl border border-primary/40 bg-primary/10 p-4 text-sm">
           <Sparkles className="size-5 text-primary" />
@@ -361,14 +366,14 @@ export function AppsEditor({ device }: { device: string }) {
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: 80, opacity: 0 }}
             transition={{ type: "spring", stiffness: 380, damping: 32 }}
-            className="fixed inset-x-0 bottom-6 z-40 mx-auto flex w-[min(640px,calc(100%-2rem))] items-center gap-3 rounded-2xl border bg-popover/95 p-3 pl-5 shadow-2xl backdrop-blur"
+            className="fixed inset-x-0 bottom-24 z-40 mx-auto flex w-[min(640px,calc(100%-2rem))] items-center gap-3 rounded-2xl border bg-popover/95 p-3 pl-5 shadow-2xl backdrop-blur"
           >
-            <span className="text-sm">Unsaved changes to this device's apps</span>
-            <Button variant="ghost" size="sm" className="ml-auto" onClick={() => setDraft(clone(data.profiles))}>
+            <span className="text-sm">Edited this device's apps</span>
+            <Button variant="ghost" size="sm" className="ml-auto" onClick={() => setDraft(clone(baseline!))}>
               <Undo2 /> Discard
             </Button>
             <Button size="sm" onClick={() => save.mutate()} disabled={save.isPending}>
-              {save.isPending ? <Loader2 className="animate-spin" /> : <Save />} Save
+              {save.isPending ? <Loader2 className="animate-spin" /> : <Save />} Stage
             </Button>
           </motion.div>
         )}

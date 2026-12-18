@@ -68,6 +68,10 @@ func New(e *engine.Engine, st *syncthing.Client, log *slog.Logger, ui http.Handl
 	mux.HandleFunc("POST /api/rollback", s.rollback)
 	mux.HandleFunc("POST /api/rescan", s.rescan)
 	mux.HandleFunc("POST /api/discover", s.discover)
+	mux.HandleFunc("GET /api/pending", s.listPending)
+	mux.HandleFunc("POST /api/pending/apply", s.applyPending)
+	mux.HandleFunc("DELETE /api/pending", s.discardPending)
+	mux.HandleFunc("DELETE /api/pending/{id}", s.discardPending)
 	mux.HandleFunc("POST /api/adopt", s.adopt)
 	mux.HandleFunc("POST /api/split", s.split)
 	mux.HandleFunc("GET /api/splits", s.splits)
@@ -532,9 +536,19 @@ func (s *Server) setSubscription(w http.ResponseWriter, r *http.Request) {
 		// ClearGames (with system_id) removes every per-game choice for this
 		// system on the device first ("Off" / "All games" reset).
 		ClearGames bool `json:"clear_games"`
+		// Stage records the edit without applying it (UI "Apply changes").
+		Stage bool `json:"stage"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Stage {
+		if err := s.stageSubscription(ctxOf(r), engine.SubChange{Sub: req.Subscription, ClearGames: req.ClearGames, DeleteFiles: req.DeleteFiles}); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"staged": true})
 		return
 	}
 	if req.ClearGames && req.SystemID != "" {

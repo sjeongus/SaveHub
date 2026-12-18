@@ -38,21 +38,21 @@ function SystemCardView({ device, s }: { device: string; s: SystemCard }) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["device", device] });
       qc.invalidateQueries({ queryKey: ["system", device] });
-      qc.invalidateQueries({ queryKey: ["overview"] });
+      qc.invalidateQueries({ queryKey: ["pending"] });
     },
     onError: (e: Error) => toast.error(e.message),
   });
   const setMode = (mode: "all" | "pick" | "off") => {
     if (mode === "all") {
       m.mutate({ battery: true, states: s.policy.states || !s.rule_exists, mode: "include" });
-      toast.success(`${s.display_name}: every game syncs`);
+      toast(`${s.display_name}: every game, staged`);
     } else if (mode === "pick") {
       m.mutate({ battery: false, states: false, mode: "" });
       navigate(`/devices/${encodeURIComponent(device)}/systems/${s.id}`);
-      toast("Pick the games this device should sync");
+      toast("Pick the games this device should sync, then apply");
     } else {
       m.mutate({ battery: false, states: false, mode: "", clear: true });
-      toast.success(`${s.display_name}: not syncing`);
+      toast(`${s.display_name}: off, staged`);
     }
   };
   const total = s.games;
@@ -65,6 +65,7 @@ function SystemCardView({ device, s }: { device: string; s: SystemCard }) {
             <div className="truncate font-semibold">{s.display_name}</div>
             <div className="truncate text-xs text-muted-foreground">{s.supported ? (s.apps || []).join(" · ") : "No app for this system on this device"}</div>
           </div>
+          {s.pending && <Badge variant="warning">Not applied</Badge>}
           {s.supported && <ChevronRight className="size-4 text-muted-foreground opacity-0 transition group-hover:opacity-100" />}
         </Link>
         <div className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -246,6 +247,11 @@ export function DevicePage() {
         title={d.display_name}
         subtitle={
           <span className="flex flex-wrap items-center gap-2">
+            {data.apps.map((a) => (
+              <Badge key={a} variant="outline" className="text-foreground">
+                {a}
+              </Badge>
+            ))}
             {d.kind === "shared" ? (
               <Badge variant="secondary">
                 <Users /> Shared folder · {(data.member_names || []).join(", ")}

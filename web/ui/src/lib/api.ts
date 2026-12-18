@@ -22,6 +22,7 @@ export type DeviceCard = Device & {
   disabled?: string;
   member_names?: string[];
   connected?: boolean;
+  apps: string[];
 };
 
 export type Peer = { id: string; name: string; connected: boolean; adopted: boolean };
@@ -45,7 +46,11 @@ export type SystemCard = {
   mode: "all" | "pick" | "off";
   picked: number;
   excluded: number;
+  pending: boolean;
+  default_app: string;
 };
+
+export type PendingChange = { id: number; kind: string; device_id: string; device_name: string; target: string; description: string; created_at: number };
 
 export type ProfileCore = { dir: string; core: string; systems: string[]; ext: string; companions: string; states_with_saves: boolean; files?: number };
 export type Profile = { id?: number; layout: string; base: string; cores: ProfileCore[] };
@@ -55,6 +60,7 @@ export type DeviceApps = {
   os_guessed: boolean;
   oses: { id: string; name: string }[];
   profiles: Profile[];
+  staged_profiles: Profile[] | null;
   suggestion: Profile[];
   unknown_folders: string[] | null;
   layouts: LayoutDef[];
@@ -70,6 +76,7 @@ export type DeviceDetail = {
   systems: SystemCard[];
   adapters: { id: number; system_id: string; core: string; app: string; battery_template: string; state_template: string; companions: string }[] | null;
   member_names: string[] | null;
+  apps: string[];
   deferred?: string;
   disabled?: string;
 };
@@ -84,6 +91,7 @@ export type GameRow = Game & {
   revisions: number;
   has_conflict: boolean;
   states: number;
+  pending: boolean;
 };
 
 export type Revision = {
@@ -155,7 +163,7 @@ export const api = {
   device: (id: string) => call<DeviceDetail>("GET", `/api/devices/${encodeURIComponent(id)}`),
   patchDevice: (id: string, body: { display_name?: string; icon?: string }) => call("PATCH", `/api/devices/${encodeURIComponent(id)}`, body),
   systemGames: (dev: string, sys: string) =>
-    call<{ system: { id: string; display_name: string }; games: GameRow[]; apps: { id: string; name: string }[] | null }>(
+    call<{ system: { id: string; display_name: string }; games: GameRow[]; apps: { id: string; name: string; default: boolean }[] | null }>(
       "GET",
       `/api/devices/${encodeURIComponent(dev)}/systems/${encodeURIComponent(sys)}`,
     ),
@@ -173,9 +181,12 @@ export const api = {
     prefer_core?: string;
     delete_files?: boolean;
     clear_games?: boolean;
-  }) => call("PUT", "/api/subscriptions", body),
+  }) => call("PUT", "/api/subscriptions", { ...body, stage: true }), // staged until "Apply changes"
+  pending: () => call<PendingChange[]>("GET", "/api/pending"),
+  applyPending: () => call<{ applied: number }>("POST", "/api/pending/apply"),
+  discardPending: (id?: number) => call("DELETE", id ? `/api/pending/${id}` : "/api/pending"),
   apps: (id: string) => call<DeviceApps>("GET", `/api/devices/${encodeURIComponent(id)}/apps`),
-  saveApps: (id: string, body: { os?: string; profiles?: Profile[] }) => call("PUT", `/api/devices/${encodeURIComponent(id)}/apps`, body),
+  saveApps: (id: string, body: { os?: string; profiles?: Profile[]; stage?: boolean }) => call("PUT", `/api/devices/${encodeURIComponent(id)}/apps`, body),
   activity: () => call<Activity[]>("GET", "/api/activity"),
   unmatched: () => call<{ device_id: string; rel_path: string; system_id?: string; stem?: string; reason: string; last_seen: number }[]>("GET", "/api/unmatched"),
   games: () => call<Game[]>("GET", "/api/games"),

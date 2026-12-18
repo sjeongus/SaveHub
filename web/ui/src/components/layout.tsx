@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 import { Logo } from "@/components/logo";
 import { cn } from "@/lib/utils";
 import { Tooltip } from "@/components/ui/tooltip";
+import { ApplyBar } from "@/components/apply-bar";
 
 const nav = [
   { to: "/", label: "Devices", icon: MonitorSmartphone, end: true },
@@ -107,6 +108,7 @@ export function Layout() {
           </motion.div>
         </AnimatePresence>
       </main>
+      <ApplyBar />
       <footer className="mx-auto flex max-w-7xl items-center gap-2 px-6 pb-8 text-xs text-muted-foreground">
         <Cpu className="size-3.5" /> Every revision is kept in history. Nothing is ever overwritten without a snapshot.
       </footer>
