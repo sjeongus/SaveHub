@@ -21,6 +21,7 @@ import (
 	"savehub/internal/db"
 	"savehub/internal/discover"
 	"savehub/internal/engine"
+	"savehub/internal/migrate"
 	"savehub/internal/scan"
 	"savehub/internal/simulate"
 	"savehub/internal/syncthing"
@@ -38,6 +39,11 @@ Commands:
   migrate        Create or migrate the SQLite schema.
   scan-dry-run   Walk DEVICES_DIR read-only and report matches, unknown stems,
                  sync-conflict files and zero-byte files.  [--format json|table]
+  adopt          Register your existing Syncthing save folders in place (shared folders become
+                 'shared' groups). Read-only towards Syncthing and devices. [--apply] [--assume core=system]
+  split          Move one member of a shared group onto its own folders:
+                 --from <group> --member <syncthing device name>. Preview by default; --apply
+                 creates the hub folders and finishes automatically once the device has moved.
   discover       Detect each device's layout (core folders -> systems) and the games on it.
                  Preview by default; --apply registers adapters, games and aliases;
                  --subscribe (with --apply) subscribes devices to their detected systems.
@@ -73,9 +79,13 @@ func main() {
 	case "serve":
 		err = serve(log)
 	case "migrate":
-		err = migrate(log)
+		err = migrateCmd(log)
 	case "scan-dry-run":
 		err = scanDryRun(args)
+	case "adopt":
+		err = adoptCmd(args)
+	case "split":
+		err = splitCmd(args)
 	case "discover":
 		err = discoverCmd(args)
 	case "simulate":
@@ -130,7 +140,7 @@ func openStore(cfg config.Config) (*db.Store, error) {
 	return s, nil
 }
 
-func migrate(log *slog.Logger) error {
+func migrateCmd(log *slog.Logger) error {
 	cfg, _ := config.Load(false)
 	s, err := db.Open(cfg.DBPath)
 	if err != nil {
@@ -195,6 +205,25 @@ func serve(log *slog.Logger) error {
 		}
 		eng.RescanAll(false)
 	}()
+	// Housekeeping: pick up devices/adapters changed by CLI commands, and finish
+	// device moves (splits) whose device has accepted its new folders.
+	go func() {
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if err := eng.Reload(ctx); err == nil {
+					eng.RefreshWatches()
+				}
+				if !cfg.DryRun {
+					migrate.AdvanceSplits(ctx, store, st, log)
+				}
+			}
+		}
+	}()
 
 	srv := &http.Server{Addr: fmt.Sprintf(":%d", cfg.Port), Handler: api.New(eng, st, log, web.FS()), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
@@ -236,6 +265,90 @@ func scanDryRun(args []string) error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(rep)
+}
+
+func syncthingFromEnv(cfg config.Config) (*syncthing.Client, error) {
+	if cfg.SyncthingURL == "" || cfg.SyncthingAPIKey == "" {
+		return nil, errors.New("SYNCTHING_URL and SYNCTHING_API_KEY are required")
+	}
+	return syncthing.New(cfg.SyncthingURL, cfg.SyncthingAPIKey), nil
+}
+
+func adoptCmd(args []string) error {
+	fs := flag.NewFlagSet("adopt", flag.ExitOnError)
+	apply := fs.Bool("apply", false, "register the folders in SaveHub")
+	format := fs.String("format", "table", "table or json")
+	assume := map[string]string{}
+	fs.Func("assume", "CORE=SYSTEM for unregistered games in shared core folders", func(v string) error {
+		c, s, ok := strings.Cut(v, "=")
+		if !ok {
+			return fmt.Errorf("want CORE=SYSTEM")
+		}
+		assume[c] = s
+		return nil
+	})
+	fs.Parse(args)
+	cfg, _ := config.Load(false)
+	st, err := syncthingFromEnv(cfg)
+	if err != nil {
+		return err
+	}
+	store, err := openStore(cfg)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	rep, err := migrate.Adopt(context.Background(), store, st, cfg.DevicesDir, *apply, assume)
+	if err != nil {
+		return err
+	}
+	if *format == "json" {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(rep)
+	}
+	migrate.WriteAdoptTable(os.Stdout, rep)
+	return nil
+}
+
+func splitCmd(args []string) error {
+	fs := flag.NewFlagSet("split", flag.ExitOnError)
+	from := fs.String("from", "", "shared group device id")
+	member := fs.String("member", "", "Syncthing device name or ID of the member to move")
+	apply := fs.Bool("apply", false, "make the hub-side changes")
+	fs.Parse(args)
+	cfg, _ := config.Load(false)
+	st, err := syncthingFromEnv(cfg)
+	if err != nil {
+		return err
+	}
+	store, err := openStore(cfg)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	ctx := context.Background()
+	if *from == "" && *member == "" {
+		jobs, err := db.ListSplitJobs(ctx, store.DB)
+		if err != nil {
+			return err
+		}
+		for _, j := range jobs {
+			fmt.Printf("#%d %s -> %s: %s (%s)\n", j.ID, j.GroupDeviceID, j.NewDeviceID, j.Status, j.Message)
+		}
+		return nil
+	}
+	p, err := migrate.PlanSplit(ctx, store, st, cfg.DevicesDir, *from, *member)
+	if err != nil {
+		return err
+	}
+	if *apply {
+		if _, err := migrate.ApplySplit(ctx, store, st, p); err != nil {
+			return err
+		}
+	}
+	migrate.WritePlan(os.Stdout, p, *apply)
+	return nil
 }
 
 func discoverCmd(args []string) error {

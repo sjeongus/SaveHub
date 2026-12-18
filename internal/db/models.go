@@ -63,7 +63,12 @@ type Device struct {
 	SyncthingFolderID string         `json:"syncthing_folder_id,omitempty"` // legacy single folder (= sub_path "")
 	RootPath          string         `json:"root_path"`
 	Folders           []DeviceFolder `json:"folders,omitempty"`
+	Kind              string         `json:"kind"`              // "device" | "shared"
+	Members           []string       `json:"members,omitempty"` // shared group: Syncthing device IDs
 }
+
+// IsShared reports an adopted multi-device folder group.
+func (d Device) IsShared() bool { return d.Kind == "shared" }
 
 // DeviceFolder maps one Syncthing folder to a sub-path of the device root.
 type DeviceFolder struct {
@@ -316,14 +321,19 @@ func StemsForGame(ctx context.Context, q DBTX, g Game) ([]string, error) {
 
 func scanDevice(sc interface{ Scan(...any) error }) (Device, error) {
 	var d Device
-	var fid sql.NullString
-	err := sc.Scan(&d.ID, &d.DisplayName, &fid, &d.RootPath)
+	var fid, members sql.NullString
+	err := sc.Scan(&d.ID, &d.DisplayName, &fid, &d.RootPath, &d.Kind, &members)
 	d.SyncthingFolderID = fid.String
+	if members.String != "" {
+		d.Members = strings.Split(members.String, ",")
+	}
 	return d, err
 }
 
+const deviceCols = `id, display_name, syncthing_folder_id, root_path, kind, members`
+
 func ListDevices(ctx context.Context, q DBTX) ([]Device, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id, display_name, syncthing_folder_id, root_path FROM devices ORDER BY id`)
+	rows, err := q.QueryContext(ctx, `SELECT `+deviceCols+` FROM devices ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -351,7 +361,7 @@ func ListDevices(ctx context.Context, q DBTX) ([]Device, error) {
 }
 
 func GetDevice(ctx context.Context, q DBTX, id string) (Device, error) {
-	d, err := scanDevice(q.QueryRowContext(ctx, `SELECT id, display_name, syncthing_folder_id, root_path FROM devices WHERE id=?`, id))
+	d, err := scanDevice(q.QueryRowContext(ctx, `SELECT `+deviceCols+` FROM devices WHERE id=?`, id))
 	if err != nil {
 		return d, notFound(err)
 	}
@@ -391,10 +401,13 @@ func UpsertDevice(ctx context.Context, q DBTX, d Device) error {
 			}
 		}
 	}
-	if _, err := q.ExecContext(ctx, `INSERT INTO devices(id, display_name, syncthing_folder_id, root_path) VALUES(?,?,?,?)
+	if d.Kind == "" {
+		d.Kind = "device"
+	}
+	if _, err := q.ExecContext(ctx, `INSERT INTO devices(id, display_name, syncthing_folder_id, root_path, kind, members) VALUES(?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name,
-		syncthing_folder_id=excluded.syncthing_folder_id, root_path=excluded.root_path`,
-		d.ID, d.DisplayName, ns(rootFolder), d.RootPath); err != nil {
+		syncthing_folder_id=excluded.syncthing_folder_id, root_path=excluded.root_path, kind=excluded.kind, members=excluded.members`,
+		d.ID, d.DisplayName, ns(rootFolder), d.RootPath, d.Kind, ns(strings.Join(d.Members, ","))); err != nil {
 		return err
 	}
 	if d.Folders == nil {
@@ -901,5 +914,53 @@ func ResolveCRC(ctx context.Context, q DBTX, systemID, crc string) (Game, error)
 // SetGameCRC records a game's ROM CRC32 (upper-case hex).
 func SetGameCRC(ctx context.Context, q DBTX, gameID, crc string) error {
 	_, err := q.ExecContext(ctx, `UPDATE games SET rom_crc32=upper(?) WHERE id=?`, crc, gameID)
+	return err
+}
+
+// ---------- split jobs ----------
+
+// SplitJob moves one member of a shared group onto its own folders.
+type SplitJob struct {
+	ID              int64  `json:"id"`
+	GroupDeviceID   string `json:"group_device_id"`
+	MemberSyncthing string `json:"member_syncthing_id"`
+	NewDeviceID     string `json:"new_device_id"`
+	PlanJSON        string `json:"plan_json"`
+	Status          string `json:"status"`
+	Message         string `json:"message,omitempty"`
+	CreatedAt       int64  `json:"created_at"`
+	UpdatedAt       int64  `json:"updated_at"`
+}
+
+func InsertSplitJob(ctx context.Context, q DBTX, j SplitJob) (int64, error) {
+	res, err := q.ExecContext(ctx, `INSERT INTO split_jobs(group_device_id, member_syncthing_id, new_device_id, plan_json, status, message, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?)`, j.GroupDeviceID, j.MemberSyncthing, j.NewDeviceID, j.PlanJSON, j.Status, ns(j.Message), Now(), Now())
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func ListSplitJobs(ctx context.Context, q DBTX) ([]SplitJob, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id, group_device_id, member_syncthing_id, new_device_id, plan_json, status, message, created_at, updated_at FROM split_jobs ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SplitJob
+	for rows.Next() {
+		var j SplitJob
+		var msg sql.NullString
+		if err := rows.Scan(&j.ID, &j.GroupDeviceID, &j.MemberSyncthing, &j.NewDeviceID, &j.PlanJSON, &j.Status, &msg, &j.CreatedAt, &j.UpdatedAt); err != nil {
+			return nil, err
+		}
+		j.Message = msg.String
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+func UpdateSplitJob(ctx context.Context, q DBTX, id int64, status, message string) error {
+	_, err := q.ExecContext(ctx, `UPDATE split_jobs SET status=?, message=?, updated_at=? WHERE id=?`, status, ns(message), Now(), id)
 	return err
 }

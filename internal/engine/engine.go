@@ -89,7 +89,10 @@ func New(cfg config.Config, store *db.Store, st *syncthing.Client, log *slog.Log
 	}
 	e.q = newQueue(cfg.Debounce, e.stable)
 	if st != nil {
-		e.Ready = func(ctx context.Context, _ db.Device, folderID string) (bool, string) {
+		e.Ready = func(ctx context.Context, d db.Device, folderID string) (bool, string) {
+			if d.IsShared() {
+				return st.ReadinessShared(ctx, folderID) // members may be offline; that is normal
+			}
 			return st.Readiness(ctx, folderID)
 		}
 	}

@@ -2,6 +2,7 @@
 package syncthing
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -308,4 +309,104 @@ func shortID(id string) string {
 		return id[:7]
 	}
 	return id
+}
+
+// ---------- configuration writes (used only by explicit, previewed migration steps) ----------
+
+// DeviceConfig is a remote device as configured in Syncthing.
+type DeviceConfig struct {
+	DeviceID string `json:"deviceID"`
+	Name     string `json:"name"`
+}
+
+// Devices lists configured devices (/rest/config/devices).
+func (c *Client) Devices(ctx context.Context) ([]DeviceConfig, error) {
+	var d []DeviceConfig
+	err := c.do(ctx, http.MethodGet, "/rest/config/devices", nil, &d)
+	return d, err
+}
+
+func (c *Client) send(ctx context.Context, method, path string, body any) error {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-API-Key", c.APIKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("syncthing %s %s: %s: %s", method, path, resp.Status, msg)
+	}
+	return nil
+}
+
+// NewFolder describes a folder SaveHub asks Syncthing to create.
+type NewFolder struct {
+	ID, Label, Path string
+	DeviceIDs       []string // remote devices to share with (this instance is added automatically)
+}
+
+// AddFolder creates a Send & Receive folder starting from Syncthing's own
+// folder defaults (so every unspecified option keeps the user's defaults).
+func (c *Client) AddFolder(ctx context.Context, f NewFolder) error {
+	var def map[string]any
+	if err := c.do(ctx, http.MethodGet, "/rest/config/defaults/folder", nil, &def); err != nil {
+		return fmt.Errorf("read folder defaults: %w", err)
+	}
+	my, err := c.MyID(ctx)
+	if err != nil {
+		return err
+	}
+	devs := []map[string]any{{"deviceID": my}}
+	for _, d := range f.DeviceIDs {
+		devs = append(devs, map[string]any{"deviceID": d})
+	}
+	def["id"], def["label"], def["path"], def["type"], def["devices"], def["paused"] = f.ID, f.Label, f.Path, "sendreceive", devs, false
+	return c.send(ctx, http.MethodPost, "/rest/config/folders", def)
+}
+
+// SetFolderDevices replaces the device list of a folder with PATCH, leaving
+// every other folder setting untouched.
+func (c *Client) SetFolderDevices(ctx context.Context, folderID string, deviceIDs []string) error {
+	devs := []map[string]any{}
+	for _, d := range deviceIDs {
+		devs = append(devs, map[string]any{"deviceID": d})
+	}
+	return c.send(ctx, http.MethodPatch, "/rest/config/folders/"+url.PathEscape(folderID), map[string]any{"devices": devs})
+}
+
+// ReadinessShared is Readiness for a folder deliberately shared by several
+// devices (an adopted mesh folder): offline members are normal, so only the
+// hub side must be idle with nothing pending.
+func (c *Client) ReadinessShared(ctx context.Context, folderID string) (bool, string) {
+	f, err := c.FolderConfig(ctx, folderID)
+	if err != nil {
+		return false, err.Error()
+	}
+	if f.Paused {
+		return false, "folder is paused"
+	}
+	if f.Type != "sendreceive" && f.Type != "sendonly" {
+		return false, fmt.Sprintf("folder type %q cannot send hub writes", f.Type)
+	}
+	st, err := c.FolderStatus(ctx, folderID)
+	if err != nil {
+		return false, err.Error()
+	}
+	if st.State != "idle" {
+		return false, "folder state is " + st.State
+	}
+	if st.NeedTotalItems > 0 {
+		return false, fmt.Sprintf("hub still needs %d item(s) from members", st.NeedTotalItems)
+	}
+	return true, ""
 }

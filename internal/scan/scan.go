@@ -95,7 +95,11 @@ func Run(ctx context.Context, store *db.Store, devicesDir string, st *syncthing.
 		for _, d := range devs {
 			for _, df := range d.Folders {
 				fc := FolderCheck{Device: d.ID, FolderID: df.FolderID, SubPath: df.SubPath}
-				fc.Ready, fc.Reason = st.Readiness(ctx, df.FolderID)
+				if d.IsShared() {
+					fc.Ready, fc.Reason = st.ReadinessShared(ctx, df.FolderID)
+				} else {
+					fc.Ready, fc.Reason = st.Readiness(ctx, df.FolderID)
+				}
 				if f, err := st.FolderConfig(ctx, df.FolderID); err == nil {
 					fc.Path = f.Path
 					for _, x := range f.Devices {
@@ -103,7 +107,7 @@ func Run(ctx context.Context, store *db.Store, devicesDir string, st *syncthing.
 							fc.Remotes++
 						}
 					}
-					if fc.Remotes > 1 {
+					if fc.Remotes > 1 && !d.IsShared() {
 						r.MigrationWarnings = append(r.MigrationWarnings, fmt.Sprintf(
 							"device %s: Syncthing folder %s is shared with %d remote devices; a SaveHub device folder must be shared with exactly one device (this looks like an old shared saves folder)",
 							d.ID, df.FolderID, fc.Remotes))

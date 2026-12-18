@@ -21,6 +21,7 @@ import (
 	"savehub/internal/db"
 	"savehub/internal/discover"
 	"savehub/internal/engine"
+	"savehub/internal/migrate"
 	"savehub/internal/plugins"
 	"savehub/internal/syncthing"
 	"savehub/internal/vault"
@@ -60,6 +61,9 @@ func New(e *engine.Engine, st *syncthing.Client, log *slog.Logger, ui fs.FS) htt
 	mux.HandleFunc("POST /api/rollback", s.rollback)
 	mux.HandleFunc("POST /api/rescan", s.rescan)
 	mux.HandleFunc("POST /api/discover", s.discover)
+	mux.HandleFunc("POST /api/adopt", s.adopt)
+	mux.HandleFunc("POST /api/split", s.split)
+	mux.HandleFunc("GET /api/splits", s.splits)
 	mux.HandleFunc("GET /files/history/{path...}", s.historyFile)
 	mux.HandleFunc("GET /files/covers/{path...}", s.coverFile)
 	mux.Handle("GET /", http.FileServerFS(ui))
@@ -690,6 +694,75 @@ func (s *Server) discover(w http.ResponseWriter, r *http.Request) {
 		s.e.RescanAll(true)
 	}
 	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) adopt(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Apply  bool              `json:"apply"`
+		Assume map[string]string `json:"assume"`
+	}
+	if r.ContentLength > 0 {
+		if err := decode(r, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	if s.st == nil {
+		writeErr(w, http.StatusBadRequest, errors.New("syncthing not configured"))
+		return
+	}
+	if req.Apply && s.e.Config().DryRun {
+		writeErr(w, http.StatusBadRequest, errors.New("DRY_RUN is enabled; adopt can only preview"))
+		return
+	}
+	rep, err := migrate.Adopt(ctxOf(r), s.e.Store(), s.st, s.e.Config().DevicesDir, req.Apply, req.Assume)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if req.Apply {
+		s.reload(r)
+		s.e.RescanAll(true)
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) split(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Group  string `json:"group"`
+		Member string `json:"member"`
+		Apply  bool   `json:"apply"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if s.st == nil {
+		writeErr(w, http.StatusBadRequest, errors.New("syncthing not configured"))
+		return
+	}
+	p, err := migrate.PlanSplit(ctxOf(r), s.e.Store(), s.st, s.e.Config().DevicesDir, req.Group, req.Member)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Apply {
+		if s.e.Config().DryRun {
+			writeErr(w, http.StatusBadRequest, errors.New("DRY_RUN is enabled; split can only preview"))
+			return
+		}
+		if _, err := migrate.ApplySplit(ctxOf(r), s.e.Store(), s.st, p); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		s.reload(r)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"plan": p, "applied": req.Apply})
+}
+
+func (s *Server) splits(w http.ResponseWriter, r *http.Request) {
+	v, err := db.ListSplitJobs(ctxOf(r), s.e.Store().DB)
+	respond(w, v, err)
 }
 
 func (s *Server) rescan(w http.ResponseWriter, r *http.Request) {
