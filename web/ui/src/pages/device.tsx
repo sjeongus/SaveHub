@@ -3,8 +3,8 @@ import { Link, useNavigate, useParams } from "react-router";
 import { AnimatePresence, motion } from "motion/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ChevronRight, ArrowRightLeft, FolderSync, Gamepad2, Loader2, RefreshCw, Save, Layers3, Users, ShieldAlert, Clock3, Smartphone, Copy, Check, KeyRound, ChevronDown, Unlink, Folder } from "lucide-react";
-import { api, type CompanionCode, type DeviceDetail, type SystemCard } from "@/lib/api";
+import { ChevronRight, ArrowRightLeft, FolderSync, Gamepad2, Loader2, RefreshCw, Save, Layers3, Users, ShieldAlert, Clock3, Smartphone, Copy, Check, KeyRound, ChevronDown, Unlink, Folder, Trash2 } from "lucide-react";
+import { api, type CleanupItem, type CompanionCode, type DeviceDetail, type SystemCard } from "@/lib/api";
 import { itemEnter } from "@/lib/motion";
 import { cn, timeAgo } from "@/lib/utils";
 import { Crumbs, PageHeader } from "@/components/layout";
@@ -484,11 +484,96 @@ function CompanionDialog({ deviceId, deviceName, open, onOpenChange }: { deviceI
   );
 }
 
+function fmtSize(n: number) {
+  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} B`;
+}
+
+function CleanupDialog({ device, open, onOpenChange }: { device: string; open: boolean; onOpenChange: (v: boolean) => void }) {
+  const qc = useQueryClient();
+  const { data, isLoading } = useQuery({ queryKey: ["cleanup", device], queryFn: () => api.cleanupPreview(device), enabled: open });
+  const files = data?.files ?? [];
+  const [skip, setSkip] = useState<Set<string>>(new Set());
+  const chosen = files.filter((f) => !skip.has(f.path));
+  const apply = useMutation({
+    mutationFn: () => api.cleanupApply(device, chosen.map((f) => f.path)),
+    onSuccess: (r) => {
+      const kept = Object.keys(r.kept).length;
+      toast.success(`Removed ${r.removed.length} file${r.removed.length === 1 ? "" : "s"}`, {
+        description: kept ? `${kept} kept: ${Object.values(r.kept)[0]}` : "Every one is safe in history.",
+      });
+      qc.invalidateQueries();
+      setSkip(new Set());
+      onOpenChange(false);
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const byGame = new Map<string, CleanupItem[]>();
+  for (const f of files) byGame.set(f.game_title, [...(byGame.get(f.game_title) ?? []), f]);
+  const toggle = (p: string) => setSkip((s) => {
+    const n = new Set(s);
+    if (n.has(p)) n.delete(p);
+    else n.add(p);
+    return n;
+  });
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Trash2 className="size-5 text-primary" /> Clean up unsynced files
+          </DialogTitle>
+          <DialogDescription>
+            Saves on this device for games it no longer syncs. Each file is copied into history and checked there before it's deleted, so you can restore it any time from the game's page.
+          </DialogDescription>
+        </DialogHeader>
+        {isLoading ? (
+          <Progress />
+        ) : files.length === 0 ? (
+          <div className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">Nothing to clean up. Every save on this device belongs to a game it syncs.</div>
+        ) : (
+          <div className="space-y-3">
+            {[...byGame.entries()].map(([title, fs]) => (
+              <div key={title} className="rounded-xl border bg-muted/20 p-3">
+                <div className="mb-2 text-sm font-medium">{title}</div>
+                <div className="space-y-1.5">
+                  {fs.map((f) => (
+                    <label key={f.path} className="flex cursor-pointer items-center gap-3 text-xs">
+                      <input type="checkbox" className="size-4 accent-[var(--color-primary)]" checked={!skip.has(f.path)} onChange={() => toggle(f.path)} />
+                      <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground" title={f.path}>{f.path}</span>
+                      <Badge variant="outline">{f.save_type === "state" ? "State" : "Save"}</Badge>
+                      <span className="w-14 text-right tabular-nums text-muted-foreground">{fmtSize(f.size)}</span>
+                      <Tooltip content={f.in_history ? "This exact copy is already in history" : "Will be copied into history first"}>
+                        <span className={cn("size-2 rounded-full", f.in_history ? "bg-success" : "bg-warning")} />
+                      </Tooltip>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ))}
+            <div className="text-xs text-muted-foreground">Unmatched files and Syncthing conflict copies are never touched. The deletion reaches the device through Syncthing.</div>
+          </div>
+        )}
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button variant="destructive" disabled={chosen.length === 0 || apply.isPending || data?.dry_run} onClick={() => apply.mutate()}>
+            {apply.isPending ? <Loader2 className="animate-spin" /> : <Trash2 />} Delete {chosen.length || ""} file{chosen.length === 1 ? "" : "s"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function DevicePage() {
   const { id = "" } = useParams();
   const qc = useQueryClient();
   const [splitOpen, setSplitOpen] = useState(false);
   const [companionOpen, setCompanionOpen] = useState(false);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
   const { data, isLoading } = useQuery({ queryKey: ["device", id], queryFn: () => api.device(id), refetchInterval: 15000 });
   const rescan = useMutation({
     mutationFn: () => api.rescan(id),
@@ -569,12 +654,18 @@ export function DevicePage() {
                 <ArrowRightLeft /> Move a device out
               </Button>
             )}
+            <Tooltip content="Remove saves of games this device no longer syncs (kept in history)">
+              <Button variant="outline" onClick={() => setCleanupOpen(true)}>
+                <Trash2 /> Clean up
+              </Button>
+            </Tooltip>
             <Button variant="secondary" onClick={() => rescan.mutate()} disabled={rescan.isPending}>
               <RefreshCw className={cn(rescan.isPending && "animate-spin")} /> Rescan
             </Button>
           </>
         }
       />
+      <CleanupDialog device={d.id} open={cleanupOpen} onOpenChange={setCleanupOpen} />
       {d.kind === "shared" && (
         <div className="mb-6 rounded-xl border bg-accent/40 p-4 text-sm text-accent-foreground">
           These devices still share one folder, so they all receive the same saves. SaveHub keeps a history of every change and catches conflicts. Move a device out to choose its systems on its own.

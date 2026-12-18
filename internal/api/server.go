@@ -64,6 +64,8 @@ func New(e *engine.Engine, st *syncthing.Client, log *slog.Logger, ui http.Handl
 	mux.HandleFunc("GET /api/devices/{id}/apps", s.deviceApps)
 	mux.HandleFunc("PUT /api/devices/{id}/apps", s.saveDeviceApps)
 	mux.HandleFunc("GET /api/devices/{id}/systems/{sys}", s.deviceSystemGames)
+	mux.HandleFunc("GET /api/devices/{id}/cleanup", s.cleanupPreview)
+	mux.HandleFunc("POST /api/devices/{id}/cleanup", s.cleanupApply)
 	mux.HandleFunc("GET /api/game", s.gameDetail)
 	mux.HandleFunc("GET /api/activity", s.activity)
 	mux.HandleFunc("POST /api/rollback", s.rollback)
@@ -882,4 +884,35 @@ func respond(w http.ResponseWriter, v any, err error) {
 		v = []any{}
 	}
 	writeJSON(w, http.StatusOK, v)
+}
+
+// cleanupPreview lists save files on a device for games it no longer syncs.
+func (s *Server) cleanupPreview(w http.ResponseWriter, r *http.Request) {
+	items, err := s.e.CleanupPreview(ctxOf(r), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"files": items, "dry_run": s.e.Config().DryRun})
+}
+
+// cleanupApply deletes the chosen files after copying each one into history.
+func (s *Server) cleanupApply(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Paths []string `json:"paths"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if len(req.Paths) == 0 {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("choose at least one file"))
+		return
+	}
+	res, err := s.e.CleanupUnsynced(ctxOf(r), r.PathValue("id"), req.Paths)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }

@@ -49,6 +49,8 @@ export type CompanionStatus = {
 
 export type CompanionCode = { code: string; expires_at: number };
 
+export type CleanupItem = { path: string; game_id: string; game_title: string; system_id: string; save_type: string; size: number; mtime: number; in_history: boolean };
+
 export type Peer = { id: string; name: string; connected: boolean; adopted: boolean; ignored: boolean };
 export type IgnoredPeer = { id: string; name: string; ignored_at: number };
 
@@ -227,6 +229,9 @@ export const api = {
   adopt: (apply: boolean) => call<AdoptReport>("POST", "/api/adopt", { apply }),
   split: (group: string, member: string, apply: boolean) => call<{ plan: SplitPlan; applied: boolean }>("POST", "/api/split", { group, member, apply }),
   splits: () => call<SplitJob[]>("GET", "/api/splits"),
+  cleanupPreview: (id: string) => call<{ files: CleanupItem[]; dry_run: boolean }>("GET", `/api/devices/${encodeURIComponent(id)}/cleanup`),
+  cleanupApply: (id: string, paths: string[]) =>
+    call<{ removed: string[]; kept: Record<string, string> }>("POST", `/api/devices/${encodeURIComponent(id)}/cleanup`, { paths }),
   rescan: (device_id?: string) => call<{ queued: number | string }>("POST", "/api/rescan", { device_id, force: true }),
   companionCode: (id: string) => call<CompanionCode>("POST", `/api/devices/${encodeURIComponent(id)}/companion/code`),
   companionStatus: (id: string) => call<CompanionStatus>("GET", `/api/devices/${encodeURIComponent(id)}/companion`),

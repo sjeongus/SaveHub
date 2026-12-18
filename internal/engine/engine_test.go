@@ -922,3 +922,34 @@ func TestBackfillStateLineages(t *testing.T) {
 		t.Fatal("backfill not idempotent")
 	}
 }
+
+func TestCleanupUnsynced(t *testing.T) {
+	h := newHarness(t)
+	h.write("deck", deckSave, []byte("v1"))
+	h.ingest("deck", deckSave, OutPromoted)
+	// Exclude without deleting: the miyoo keeps a file it no longer syncs.
+	must(t, h.e.SetSubscription(h.ctx, db.Subscription{DeviceID: "miyoo", GameID: "gba/pokemon_unbound", Mode: "exclude"}, false))
+	h.write("miyoo", miyooSave, []byte("local-only"))
+
+	items, err := h.e.CleanupPreview(h.ctx, "miyoo")
+	must(t, err)
+	if len(items) != 1 || items[0].InHistory {
+		t.Fatalf("preview = %+v, want one file not yet in history", items)
+	}
+	if got, _ := h.e.CleanupPreview(h.ctx, "deck"); len(got) != 0 {
+		t.Fatalf("synced device has cleanup candidates: %+v", got)
+	}
+	res, err := h.e.CleanupUnsynced(h.ctx, "miyoo", nil)
+	must(t, err)
+	if len(res.Removed) != 1 || h.exists("miyoo", miyooSave) {
+		t.Fatalf("cleanup result %+v", res)
+	}
+	// The deleted content is in history.
+	key := db.SaveKey{GameID: "gba/pokemon_unbound", SaveType: "battery", Slot: -1}
+	if _, err := db.GetRevision(h.ctx, h.e.store.DB, key, vault.HashBytes([]byte("local-only"))); err != nil {
+		t.Fatalf("cleaned file not in history: %v", err)
+	}
+	if !bytes.Equal(h.read("deck", deckSave), []byte("v1")) {
+		t.Fatal("cleanup touched a synced device")
+	}
+}

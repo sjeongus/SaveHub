@@ -314,89 +314,10 @@ func (e *Engine) SetSubscription(ctx context.Context, s db.Subscription, deleteF
 }
 
 // purgeUnsubscribed deletes save files of games the device is no longer
-// subscribed to. Requires e.mu.
+// subscribed to, each verified in history first. Requires e.mu.
 func (e *Engine) purgeUnsubscribed(ctx context.Context, deviceID string) error {
-	d, m, ok := e.device(deviceID)
-	if !ok {
-		return nil
-	}
-	subs, err := db.ListSubscriptions(ctx, e.store.DB, deviceID)
-	if err != nil {
-		return err
-	}
-	root := e.DeviceRoot(d)
-	type victim struct {
-		abs, rel string
-		mt       adapter.Match
-		game     db.Game
-		key      db.SaveKey
-	}
-	var victims []victim
-	filepath.WalkDir(root, func(p string, de os.DirEntry, err error) error {
-		if err != nil || de.IsDir() {
-			return nil
-		}
-		rel, _ := filepath.Rel(root, p)
-		rel = filepath.ToSlash(rel)
-		all := m.MatchAll(rel)
-		if len(all) == 0 || all[0].ConflictCopy || all[0].Kind == adapter.KindThumb {
-			return nil
-		}
-		res, err := ResolveMatches(ctx, e.store.DB, all)
-		if err != nil || !res.Found {
-			return nil
-		}
-		mt, g := res.Match, res.Game
-		pol := db.EffectivePolicy(subs, deviceID, g)
-		key := db.SaveKey{GameID: g.ID, SaveType: mt.SaveType(), CoreName: mt.CoreName(), Slot: mt.Slot}
-		if key.SaveType == db.SaveBattery {
-			key.Slot = db.SlotBattery
-		}
-		if (key.SaveType == db.SaveBattery && pol.Battery) || (key.SaveType == db.SaveState && pol.States) {
-			return nil
-		}
-		victims = append(victims, victim{p, rel, mt, g, key})
-		return nil
-	})
-	for _, v := range victims {
-		data, err := os.ReadFile(v.abs)
-		if err != nil || len(data) == 0 {
-			continue
-		}
-		canon, err := e.toCanonical(v.mt.Adapter, convType(v.key), data)
-		if err != nil {
-			continue
-		}
-		st, _ := os.Stat(v.abs)
-		if _, err := e.snapshot(ctx, d, v.mt.Adapter, v.game, v.key, data, canon, st.ModTime().Unix(),
-			map[string]any{"source_path": v.rel, "note": "snapshotted before unsubscribe cleanup"}); err != nil {
-			e.log.Warn("unsubscribe: snapshot failed; keeping file", "path", v.rel, "err", err)
-			continue
-		}
-		if a, err := db.GetActive(ctx, e.store.DB, v.key); err == nil {
-			rev, err := db.GetRevision(ctx, e.store.DB, v.key, a.ActiveSHA256)
-			if err != nil || !e.vault.Exists(rev.StoragePath, a.ActiveSHA256) {
-				e.log.Warn("unsubscribe: active revision not verified in history; keeping file", "path", v.rel)
-				continue
-			}
-		}
-		if err := os.Remove(v.abs); err != nil {
-			e.log.Warn("unsubscribe: remove failed", "path", v.rel, "err", err)
-			continue
-		}
-		if v.key.SaveType == db.SaveState && v.mt.Adapter.StateThumbTemplate != "" {
-			if trel, err := v.mt.Render(v.mt.Adapter.StateThumbTemplate); err == nil {
-				os.Remove(filepath.Join(root, filepath.FromSlash(trel)))
-			}
-		}
-		db.DeletePathState(ctx, e.store.DB, deviceID, v.rel)
-		e.store.DB.ExecContext(ctx, `DELETE FROM device_sync_state WHERE device_id=? AND game_id=? AND save_type=? AND core_name=? AND slot=?`,
-			deviceID, v.key.GameID, v.key.SaveType, v.key.CoreName, v.key.Slot)
-		e.remember(deviceID, v.rel, nil)
-		e.hintScan(d, v.rel)
-		e.log.Info("unsubscribe: removed device file (verified in history)", "device", deviceID, "path", v.rel)
-	}
-	return nil
+	_, err := e.cleanupLocked(ctx, deviceID, nil)
+	return err
 }
 
 func mergeMeta(js string, add map[string]any) string {
