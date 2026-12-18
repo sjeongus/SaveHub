@@ -18,7 +18,6 @@ AppPublisher=SaveHub
 AppPublisherURL=https://github.com/sjeongus/SaveHub
 AppSupportURL=https://github.com/sjeongus/SaveHub/issues
 DefaultDirName={localappdata}\SaveHub
-DefaultGroupName=SaveHub
 DisableProgramGroupPage=yes
 DisableDirPage=auto
 ; Per-user install: no administrator prompt.
@@ -56,8 +55,12 @@ Source: "savehub.ico"; DestDir: "{app}"; Flags: ignoreversion
 ; Used by the setup pages before anything is installed.
 Source: "{#Out}\bin\savehub-server.exe"; DestName: "savehub-check.exe"; Flags: dontcopy
 
+[InstallDelete]
+; Older versions put the shortcut in a "SaveHub" Start menu folder.
+Type: filesandordirs; Name: "{autoprograms}\SaveHub"
+
 [Icons]
-Name: "{group}\SaveHub"; Filename: "{app}\SaveHub.exe"; IconFilename: "{app}\savehub.ico"; Comment: "Sync your game saves"
+Name: "{autoprograms}\SaveHub"; Filename: "{app}\SaveHub.exe"; IconFilename: "{app}\savehub.ico"; Comment: "Sync your game saves"
 Name: "{autodesktop}\SaveHub"; Filename: "{app}\SaveHub.exe"; IconFilename: "{app}\savehub.ico"; Tasks: desktopicon
 
 [Registry]
