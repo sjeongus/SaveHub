@@ -1,0 +1,35 @@
+# External Syncthing mode: SaveHub alone, talking to a Syncthing instance that
+# already runs on the host / NAS / LAN.
+#
+#   SYNCTHING_URL examples:
+#     http://host.docker.internal:8384   (Syncthing on the Docker host; see extra_hosts)
+#     http://192.168.1.50:8384           (Syncthing elsewhere on the LAN)
+#   SYNCTHING_API_KEY: Syncthing GUI → Actions → Settings → General → API Key.
+#
+# Mount the SAME host directory that holds Syncthing's per-device folders at
+# /devices, e.g. /volume1/syncthing/devices on Synology.
+#
+#   docker compose -f docker-compose.external.yml up -d
+services:
+  savehub:
+    build: .
+    image: savehub:latest
+    container_name: savehub
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - TZ=${TZ:-America/Los_Angeles}
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - SYNCTHING_URL=${SYNCTHING_URL:-http://host.docker.internal:8384}
+      - SYNCTHING_API_KEY=${SYNCTHING_API_KEY:?set SYNCTHING_API_KEY in .env}
+      - DEBOUNCE_SECONDS=${DEBOUNCE_SECONDS:-15}
+      - DRY_RUN=${DRY_RUN:-false}
+      - AUTO_CREATE_GAMES=${AUTO_CREATE_GAMES:-false}
+    volumes:
+      - ./config:/config
+      - ./data:/data
+      - ${DEVICES_HOST_DIR:-./devices}:/devices

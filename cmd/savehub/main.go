@@ -1,0 +1,381 @@
+// Command savehub is the SaveHub daemon and CLI.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"savehub/internal/adapter"
+	"savehub/internal/api"
+	"savehub/internal/config"
+	"savehub/internal/db"
+	"savehub/internal/engine"
+	"savehub/internal/scan"
+	"savehub/internal/syncthing"
+	"savehub/web"
+)
+
+var version = "dev"
+
+const usage = `SaveHub %s — centralized emulator save router
+
+Usage: savehub <command> [flags]
+
+Commands:
+  serve          Run the daemon (web UI, API, watcher). Default when no command is given.
+  migrate        Create or migrate the SQLite schema.
+  scan-dry-run   Walk DEVICES_DIR read-only and report matches, unknown stems,
+                 sync-conflict files and zero-byte files.  [--format json|table]
+  add-device     Register a device:  --id --name --folder <syncthing folder id> [--root] [--subscribe gba,snes]
+  add-adapter    Add a path adapter: --device --system --core [--preset retroarch|retroarch-flat|onion|muos --core-dir]
+                 or custom --battery --state --thumb templates; [--ext .srm --core-version --converter]
+  add-game       Register a game:    --system --stem [--id --cover]
+  add-alias      Map a filename stem to a game: --game --alias [--system]
+  healthcheck    Exit 0 if GET /api/health on PORT succeeds (for Docker HEALTHCHECK).
+  version        Print the version.
+
+Configuration is read from environment variables (PORT, DB_PATH, DATA_DIR, DEVICES_DIR,
+COVERS_DIR, SYNCTHING_URL, SYNCTHING_API_KEY, DEBOUNCE_SECONDS, DRY_RUN, AUTO_CREATE_GAMES,
+RESCAN_INTERVAL_MINUTES).
+`
+
+func main() {
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: logLevel()}))
+	cmd := "serve"
+	args := os.Args[1:]
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		cmd, args = args[0], args[1:]
+	}
+	var err error
+	switch cmd {
+	case "serve":
+		err = serve(log)
+	case "migrate":
+		err = migrate(log)
+	case "scan-dry-run":
+		err = scanDryRun(args)
+	case "add-device":
+		err = addDevice(args)
+	case "add-adapter":
+		err = addAdapter(args)
+	case "add-game":
+		err = addGame(args)
+	case "add-alias":
+		err = addAlias(args)
+	case "healthcheck":
+		err = healthcheck()
+	case "version":
+		fmt.Println(version)
+	case "help", "-h", "--help":
+		fmt.Printf(usage, version)
+	default:
+		fmt.Fprintf(os.Stderr, usage, version)
+		err = fmt.Errorf("unknown command %q", cmd)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func logLevel() slog.Level {
+	switch strings.ToLower(os.Getenv("LOG_LEVEL")) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	}
+	return slog.LevelInfo
+}
+
+func openStore(cfg config.Config) (*db.Store, error) {
+	s, err := db.Open(cfg.DBPath)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.Migrate(context.Background()); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func migrate(log *slog.Logger) error {
+	cfg, _ := config.Load(false)
+	s, err := db.Open(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	applied, err := s.Migrate(context.Background())
+	if err != nil {
+		return err
+	}
+	if len(applied) == 0 {
+		log.Info("schema up to date", "db", cfg.DBPath)
+	} else {
+		log.Info("applied migrations", "versions", applied, "db", cfg.DBPath)
+	}
+	return nil
+}
+
+func serve(log *slog.Logger) error {
+	cfg, err := config.Load(true)
+	if err != nil {
+		return err
+	}
+	store, err := openStore(cfg)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	st := syncthing.New(cfg.SyncthingURL, cfg.SyncthingAPIKey)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	{
+		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		if err := st.Ping(pctx); err != nil {
+			log.Warn("syncthing not reachable yet; continuing (fsnotify + periodic rescans still work)", "url", cfg.SyncthingURL, "err", err)
+		} else {
+			log.Info("syncthing reachable", "url", cfg.SyncthingURL)
+			if folders, err := st.Folders(pctx); err == nil {
+				for _, f := range folders {
+					log.Info("syncthing folder", "id", f.ID, "label", f.Label, "path", f.Path)
+				}
+			}
+		}
+		cancel()
+	}
+
+	eng := engine.New(cfg, store, st, log)
+	if err := eng.Reload(ctx); err != nil {
+		return err
+	}
+	if cfg.DryRun {
+		log.Warn("DRY_RUN enabled: no files or database rows will be written")
+	}
+	go eng.Run(ctx)
+	if err := eng.Watch(ctx); err != nil {
+		return fmt.Errorf("watcher: %w", err)
+	}
+	go func() {
+		if err := eng.ReconcileAll(ctx); err != nil {
+			log.Error("startup reconcile", "err", err)
+		}
+		eng.RescanAll(false)
+	}()
+
+	srv := &http.Server{Addr: fmt.Sprintf(":%d", cfg.Port), Handler: api.New(eng, st, log, web.FS()), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		srv.Shutdown(sctx)
+	}()
+	log.Info("SaveHub listening", "port", cfg.Port, "version", version, "devices_dir", cfg.DevicesDir, "data_dir", cfg.DataDir)
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	log.Info("shut down")
+	return nil
+}
+
+func scanDryRun(args []string) error {
+	fs := flag.NewFlagSet("scan-dry-run", flag.ExitOnError)
+	format := fs.String("format", "json", "json or table")
+	fs.Parse(args)
+	cfg, _ := config.Load(false)
+	store, err := openStore(cfg)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	rep, err := scan.Run(context.Background(), store, cfg.DevicesDir)
+	if err != nil {
+		return err
+	}
+	if *format == "table" {
+		scan.WriteTable(os.Stdout, rep)
+		return nil
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(rep)
+}
+
+func addDevice(args []string) error {
+	fs := flag.NewFlagSet("add-device", flag.ExitOnError)
+	id := fs.String("id", "", "device id (a-z, 0-9, _ and -)")
+	name := fs.String("name", "", "display name")
+	folder := fs.String("folder", "", "Syncthing folder ID")
+	root := fs.String("root", "", "device folder (absolute, or relative to DEVICES_DIR); default <id>")
+	subscribe := fs.String("subscribe", "", "comma-separated systems to subscribe (battery saves)")
+	states := fs.Bool("states", false, "with --subscribe: also sync save states")
+	fs.Parse(args)
+	if err := api.ValidateDeviceID(*id); err != nil {
+		return err
+	}
+	cfg, _ := config.Load(false)
+	store, err := openStore(cfg)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	ctx := context.Background()
+	d := db.Device{ID: *id, DisplayName: *name, SyncthingFolderID: *folder, RootPath: *root}
+	if d.DisplayName == "" {
+		d.DisplayName = d.ID
+	}
+	if d.RootPath == "" {
+		d.RootPath = d.ID
+	}
+	if err := db.UpsertDevice(ctx, store.DB, d); err != nil {
+		return err
+	}
+	for _, sys := range splitList(*subscribe) {
+		if err := db.SetSubscription(ctx, store.DB, db.Subscription{DeviceID: d.ID, SystemID: sys, SyncBattery: true, SyncStates: *states, Mode: "include"}); err != nil {
+			return fmt.Errorf("subscribe %s: %w", sys, err)
+		}
+	}
+	fmt.Printf("device %s registered (root %s)\n", d.ID, engine.ResolveRoot(cfg.DevicesDir, d))
+	return nil
+}
+
+func addAdapter(args []string) error {
+	fs := flag.NewFlagSet("add-adapter", flag.ExitOnError)
+	dev := fs.String("device", "", "device id")
+	sys := fs.String("system", "", "system id (gba, snes, ps1, ...)")
+	core := fs.String("core", "", "core name (mgba, gpsp, ...)")
+	preset := fs.String("preset", "", "layout preset: "+strings.Join(adapter.PresetNames(), ", "))
+	coreDir := fs.String("core-dir", "", "on-disk core directory used by the preset (e.g. gpSP); default --core")
+	ext := fs.String("ext", ".srm", "battery save extension")
+	battery := fs.String("battery", "", "battery template (custom)")
+	state := fs.String("state", "", "state template (custom)")
+	thumb := fs.String("thumb", "", "state thumbnail template (custom)")
+	coreVersion := fs.String("core-version", "", "pin save states to this core version")
+	converter := fs.String("converter", "", "FormatConverter id")
+	fs.Parse(args)
+	a := db.Adapter{DeviceID: *dev, SystemID: *sys, CoreName: *core, BatteryExt: *ext, BatteryTemplate: *battery,
+		StateTemplate: *state, StateThumbTemplate: *thumb}
+	if *preset != "" {
+		p, err := adapter.FromPreset(*preset, *dev, *sys, *core, *coreDir, *ext)
+		if err != nil {
+			return err
+		}
+		a = p
+	}
+	a.CoreVersion, a.ConverterID = *coreVersion, *converter
+	if err := api.ValidateAdapter(a); err != nil {
+		return err
+	}
+	cfg, _ := config.Load(false)
+	store, err := openStore(cfg)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	id, err := db.UpsertAdapter(context.Background(), store.DB, a)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("adapter %d: %s %s/%s\n  battery: %s\n  state:   %s\n  thumb:   %s\n", id, a.DeviceID, a.SystemID, a.CoreName,
+		a.BatteryTemplate, a.StateTemplate, a.StateThumbTemplate)
+	return nil
+}
+
+func addGame(args []string) error {
+	fs := flag.NewFlagSet("add-game", flag.ExitOnError)
+	sys := fs.String("system", "", "system id")
+	stem := fs.String("stem", "", "canonical filename stem")
+	id := fs.String("id", "", "game id (default <system>/<slug>)")
+	cover := fs.String("cover", "", "cover path relative to COVERS_DIR")
+	fs.Parse(args)
+	if *sys == "" || *stem == "" {
+		return errors.New("--system and --stem are required")
+	}
+	cfg, _ := config.Load(false)
+	store, err := openStore(cfg)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	ctx := context.Background()
+	g := db.Game{ID: *id, SystemID: *sys, CanonicalStem: *stem, CoverPath: *cover}
+	if g.ID == "" {
+		if g.ID, err = engine.NewGameID(ctx, store.DB, g.SystemID, g.CanonicalStem); err != nil {
+			return err
+		}
+	}
+	if err := db.InsertGame(ctx, store.DB, g); err != nil {
+		return err
+	}
+	fmt.Println("game", g.ID)
+	return nil
+}
+
+func addAlias(args []string) error {
+	fs := flag.NewFlagSet("add-alias", flag.ExitOnError)
+	game := fs.String("game", "", "game id")
+	alias := fs.String("alias", "", "filename stem used on some device")
+	sys := fs.String("system", "", "system id (default: the game's)")
+	fs.Parse(args)
+	cfg, _ := config.Load(false)
+	store, err := openStore(cfg)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	ctx := context.Background()
+	g, err := db.GetGame(ctx, store.DB, *game)
+	if err != nil {
+		return fmt.Errorf("game %q: %w", *game, err)
+	}
+	if *sys == "" {
+		*sys = g.SystemID
+	}
+	if *alias == "" {
+		return errors.New("--alias is required")
+	}
+	if err := db.AddAlias(ctx, store.DB, *sys, *alias, g.ID); err != nil {
+		return err
+	}
+	fmt.Printf("alias %q -> %s\n", *alias, g.ID)
+	return nil
+}
+
+func healthcheck() error {
+	cfg, _ := config.Load(false)
+	c := http.Client{Timeout: 8 * time.Second}
+	resp, err := c.Get(fmt.Sprintf("http://127.0.0.1:%d/api/health", cfg.Port))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("health: %s", resp.Status)
+	}
+	return nil
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}

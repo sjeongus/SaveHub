@@ -1,0 +1,10 @@
+/config/
+/data/
+/devices/
+/syncthing-config/
+/savehub
+/savehub.exe
+.env
+*.db
+*.db-wal
+*.db-shm

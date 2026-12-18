@@ -1,0 +1,711 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+)
+
+const (
+	SaveBattery = "battery"
+	SaveState   = "state"
+
+	SlotBattery = -1 // slot value used for battery saves
+	SlotAuto    = -2 // RetroArch ".auto" save-state slot
+
+	ReasonSyncthingConflict = "syncthing_conflict_file"
+	ReasonDiverged          = "diverged_offline"
+	ReasonFailedValidation  = "failed_validation"
+
+	StatusOpen         = "open"
+	StatusKeepActive   = "resolved_keep_active"
+	StatusKeepIncoming = "resolved_keep_incoming"
+	StatusBranched     = "resolved_branched"
+)
+
+// ErrNotFound is returned when a single-row lookup finds nothing.
+var ErrNotFound = errors.New("not found")
+
+// SaveKey identifies one logical save slot shared across devices.
+type SaveKey struct {
+	GameID   string `json:"game_id"`
+	SaveType string `json:"save_type"`
+	CoreName string `json:"core_name"`
+	Slot     int    `json:"slot"`
+}
+
+func (k SaveKey) String() string {
+	return fmt.Sprintf("%s/%s/%s/%d", k.GameID, k.SaveType, k.CoreName, k.Slot)
+}
+
+type System struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name"`
+}
+
+type Game struct {
+	ID            string `json:"id"`
+	SystemID      string `json:"system_id"`
+	CanonicalStem string `json:"canonical_stem"`
+	RomCRC32      string `json:"rom_crc32,omitempty"`
+	RomSHA1       string `json:"rom_sha1,omitempty"`
+	CoverPath     string `json:"cover_path,omitempty"`
+}
+
+type Device struct {
+	ID                string `json:"id"`
+	DisplayName       string `json:"display_name"`
+	SyncthingFolderID string `json:"syncthing_folder_id,omitempty"`
+	RootPath          string `json:"root_path"`
+}
+
+type Adapter struct {
+	ID                 int64  `json:"id"`
+	DeviceID           string `json:"device_id"`
+	SystemID           string `json:"system_id"`
+	CoreName           string `json:"core_name"`
+	CoreVersion        string `json:"core_version,omitempty"`
+	BatteryTemplate    string `json:"battery_template"`
+	StateTemplate      string `json:"state_template,omitempty"`
+	StateThumbTemplate string `json:"state_thumb_template,omitempty"`
+	BatteryExt         string `json:"battery_ext"`
+	ConverterID        string `json:"converter_id,omitempty"`
+}
+
+type Subscription struct {
+	ID          int64  `json:"id"`
+	DeviceID    string `json:"device_id"`
+	SystemID    string `json:"system_id,omitempty"`
+	GameID      string `json:"game_id,omitempty"`
+	SyncBattery bool   `json:"sync_battery"`
+	SyncStates  bool   `json:"sync_states"`
+	Mode        string `json:"mode"`
+}
+
+type Revision struct {
+	SHA256         string `json:"sha256"`
+	GameID         string `json:"game_id"`
+	SaveType       string `json:"save_type"`
+	CoreName       string `json:"core_name"`
+	CoreVersion    string `json:"core_version,omitempty"`
+	Slot           int    `json:"slot"`
+	ByteSize       int64  `json:"byte_size"`
+	SourceDeviceID string `json:"source_device_id,omitempty"`
+	SourceMtime    int64  `json:"source_mtime"`
+	IngestedAt     int64  `json:"ingested_at"`
+	StoragePath    string `json:"storage_path"`
+	ThumbnailPath  string `json:"thumbnail_path,omitempty"`
+	MetadataJSON   string `json:"metadata_json,omitempty"`
+}
+
+func (r Revision) Key() SaveKey {
+	return SaveKey{GameID: r.GameID, SaveType: r.SaveType, CoreName: r.CoreName, Slot: r.Slot}
+}
+
+type ActiveSave struct {
+	SaveKey
+	ActiveSHA256 string `json:"active_sha256"`
+	UpdatedAt    int64  `json:"updated_at"`
+}
+
+type SyncState struct {
+	DeviceID             string
+	SaveKey              SaveKey
+	LastSyncedSHA256     string
+	LastSyncedAt         int64
+	LastPushedFileSHA256 string
+}
+
+type Conflict struct {
+	ID             int64  `json:"id"`
+	SaveKey               // embedded key fields
+	DeviceID       string `json:"device_id"`
+	IncomingSHA256 string `json:"incoming_sha256"`
+	ExpectedSHA256 string `json:"expected_sha256"`
+	Reason         string `json:"reason"`
+	Status         string `json:"status"`
+	CreatedAt      int64  `json:"created_at"`
+	ResolvedAt     int64  `json:"resolved_at,omitempty"`
+	IncomingPath   string `json:"incoming_path,omitempty"`
+}
+
+type Unmatched struct {
+	DeviceID  string `json:"device_id"`
+	RelPath   string `json:"rel_path"`
+	SystemID  string `json:"system_id,omitempty"`
+	Stem      string `json:"stem,omitempty"`
+	Reason    string `json:"reason"`
+	FirstSeen int64  `json:"first_seen"`
+	LastSeen  int64  `json:"last_seen"`
+}
+
+// ---------- helpers ----------
+
+func ns(s string) sql.NullString { return sql.NullString{String: s, Valid: s != ""} }
+
+func notFound(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
+// Now is overridable in tests.
+var Now = func() int64 { return time.Now().Unix() }
+
+// ---------- systems ----------
+
+func ListSystems(ctx context.Context, q DBTX) ([]System, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id, display_name FROM systems ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []System
+	for rows.Next() {
+		var s System
+		if err := rows.Scan(&s.ID, &s.DisplayName); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func UpsertSystem(ctx context.Context, q DBTX, s System) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO systems(id, display_name) VALUES(?, ?)
+		ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name`, s.ID, s.DisplayName)
+	return err
+}
+
+// ---------- games ----------
+
+const gameCols = `id, system_id, canonical_stem, rom_crc32, rom_sha1, cover_path`
+
+func scanGame(sc interface{ Scan(...any) error }) (Game, error) {
+	var g Game
+	var crc, sha, cover sql.NullString
+	err := sc.Scan(&g.ID, &g.SystemID, &g.CanonicalStem, &crc, &sha, &cover)
+	g.RomCRC32, g.RomSHA1, g.CoverPath = crc.String, sha.String, cover.String
+	return g, err
+}
+
+func GetGame(ctx context.Context, q DBTX, id string) (Game, error) {
+	g, err := scanGame(q.QueryRowContext(ctx, `SELECT `+gameCols+` FROM games WHERE id=?`, id))
+	return g, notFound(err)
+}
+
+func ListGames(ctx context.Context, q DBTX) ([]Game, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+gameCols+` FROM games ORDER BY system_id, canonical_stem`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Game
+	for rows.Next() {
+		g, err := scanGame(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+func InsertGame(ctx context.Context, q DBTX, g Game) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO games(`+gameCols+`) VALUES(?,?,?,?,?,?)`,
+		g.ID, g.SystemID, g.CanonicalStem, ns(g.RomCRC32), ns(g.RomSHA1), ns(g.CoverPath))
+	return err
+}
+
+func GameIDExists(ctx context.Context, q DBTX, id string) (bool, error) {
+	var n int
+	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM games WHERE id=?`, id).Scan(&n)
+	return n > 0, err
+}
+
+// ResolveStem maps a filename stem to a game via canonical_stem, then game_aliases.
+func ResolveStem(ctx context.Context, q DBTX, systemID, stem string) (Game, error) {
+	g, err := scanGame(q.QueryRowContext(ctx, `SELECT `+gameCols+` FROM games WHERE system_id=? AND canonical_stem=?`, systemID, stem))
+	if err == nil {
+		return g, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return g, err
+	}
+	g, err = scanGame(q.QueryRowContext(ctx, `SELECT g.id, g.system_id, g.canonical_stem, g.rom_crc32, g.rom_sha1, g.cover_path
+		FROM game_aliases a JOIN games g ON g.id=a.game_id WHERE a.system_id=? AND a.alias_stem=?`, systemID, stem))
+	return g, notFound(err)
+}
+
+func AddAlias(ctx context.Context, q DBTX, systemID, alias, gameID string) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO game_aliases(alias_stem, system_id, game_id) VALUES(?,?,?)
+		ON CONFLICT(system_id, alias_stem) DO UPDATE SET game_id=excluded.game_id`, alias, systemID, gameID)
+	return err
+}
+
+// StemsForGame returns the canonical stem plus all aliases (canonical first).
+func StemsForGame(ctx context.Context, q DBTX, g Game) ([]string, error) {
+	out := []string{g.CanonicalStem}
+	rows, err := q.QueryContext(ctx, `SELECT alias_stem FROM game_aliases WHERE game_id=? ORDER BY alias_stem`, g.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// ---------- devices & adapters ----------
+
+func scanDevice(sc interface{ Scan(...any) error }) (Device, error) {
+	var d Device
+	var fid sql.NullString
+	err := sc.Scan(&d.ID, &d.DisplayName, &fid, &d.RootPath)
+	d.SyncthingFolderID = fid.String
+	return d, err
+}
+
+func ListDevices(ctx context.Context, q DBTX) ([]Device, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id, display_name, syncthing_folder_id, root_path FROM devices ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Device
+	for rows.Next() {
+		d, err := scanDevice(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func GetDevice(ctx context.Context, q DBTX, id string) (Device, error) {
+	d, err := scanDevice(q.QueryRowContext(ctx, `SELECT id, display_name, syncthing_folder_id, root_path FROM devices WHERE id=?`, id))
+	return d, notFound(err)
+}
+
+func UpsertDevice(ctx context.Context, q DBTX, d Device) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO devices(id, display_name, syncthing_folder_id, root_path) VALUES(?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name,
+		syncthing_folder_id=excluded.syncthing_folder_id, root_path=excluded.root_path`,
+		d.ID, d.DisplayName, ns(d.SyncthingFolderID), d.RootPath)
+	return err
+}
+
+const adapterCols = `id, device_id, system_id, core_name, core_version, battery_template, state_template, state_thumb_template, battery_ext, converter_id`
+
+func scanAdapter(sc interface{ Scan(...any) error }) (Adapter, error) {
+	var a Adapter
+	var cv, st, stt, conv sql.NullString
+	err := sc.Scan(&a.ID, &a.DeviceID, &a.SystemID, &a.CoreName, &cv, &a.BatteryTemplate, &st, &stt, &a.BatteryExt, &conv)
+	a.CoreVersion, a.StateTemplate, a.StateThumbTemplate, a.ConverterID = cv.String, st.String, stt.String, conv.String
+	return a, err
+}
+
+func queryAdapters(ctx context.Context, q DBTX, where string, args ...any) ([]Adapter, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+adapterCols+` FROM device_adapters `+where+` ORDER BY device_id, id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Adapter
+	for rows.Next() {
+		a, err := scanAdapter(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func ListAdapters(ctx context.Context, q DBTX) ([]Adapter, error) { return queryAdapters(ctx, q, "") }
+
+func AdaptersForDevice(ctx context.Context, q DBTX, deviceID string) ([]Adapter, error) {
+	return queryAdapters(ctx, q, "WHERE device_id=?", deviceID)
+}
+
+func AdaptersForSystem(ctx context.Context, q DBTX, systemID string) ([]Adapter, error) {
+	return queryAdapters(ctx, q, "WHERE system_id=?", systemID)
+}
+
+func UpsertAdapter(ctx context.Context, q DBTX, a Adapter) (int64, error) {
+	if a.BatteryExt == "" {
+		a.BatteryExt = ".srm"
+	}
+	var id int64
+	err := q.QueryRowContext(ctx, `INSERT INTO device_adapters(device_id, system_id, core_name, core_version, battery_template,
+		state_template, state_thumb_template, battery_ext, converter_id) VALUES(?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(device_id, system_id, core_name) DO UPDATE SET core_version=excluded.core_version,
+		battery_template=excluded.battery_template, state_template=excluded.state_template,
+		state_thumb_template=excluded.state_thumb_template, battery_ext=excluded.battery_ext,
+		converter_id=excluded.converter_id
+		RETURNING id`,
+		a.DeviceID, a.SystemID, a.CoreName, ns(a.CoreVersion), a.BatteryTemplate,
+		ns(a.StateTemplate), ns(a.StateThumbTemplate), a.BatteryExt, ns(a.ConverterID)).Scan(&id)
+	return id, err
+}
+
+func DeleteAdapter(ctx context.Context, q DBTX, id int64) error {
+	_, err := q.ExecContext(ctx, `DELETE FROM device_adapters WHERE id=?`, id)
+	return err
+}
+
+// ---------- subscriptions ----------
+
+func ListSubscriptions(ctx context.Context, q DBTX, deviceID string) ([]Subscription, error) {
+	query := `SELECT id, device_id, system_id, game_id, sync_battery, sync_states, mode FROM subscriptions`
+	var args []any
+	if deviceID != "" {
+		query += ` WHERE device_id=?`
+		args = append(args, deviceID)
+	}
+	rows, err := q.QueryContext(ctx, query+` ORDER BY id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Subscription
+	for rows.Next() {
+		var s Subscription
+		var sys, game sql.NullString
+		if err := rows.Scan(&s.ID, &s.DeviceID, &sys, &game, &s.SyncBattery, &s.SyncStates, &s.Mode); err != nil {
+			return nil, err
+		}
+		s.SystemID, s.GameID = sys.String, game.String
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// SetSubscription replaces the rule for (device, system) or (device, game).
+// A nil rule (mode == "") deletes it.
+func SetSubscription(ctx context.Context, q DBTX, s Subscription) error {
+	var err error
+	if s.GameID != "" {
+		_, err = q.ExecContext(ctx, `DELETE FROM subscriptions WHERE device_id=? AND game_id=?`, s.DeviceID, s.GameID)
+	} else {
+		_, err = q.ExecContext(ctx, `DELETE FROM subscriptions WHERE device_id=? AND system_id=? AND game_id IS NULL`, s.DeviceID, s.SystemID)
+	}
+	if err != nil || s.Mode == "" {
+		return err
+	}
+	sys := s.SystemID
+	if s.GameID != "" {
+		sys = "" // game rules carry only game_id
+	}
+	_, err = q.ExecContext(ctx, `INSERT INTO subscriptions(device_id, system_id, game_id, sync_battery, sync_states, mode)
+		VALUES(?,?,?,?,?,?)`, s.DeviceID, ns(sys), ns(s.GameID), s.SyncBattery, s.SyncStates, s.Mode)
+	return err
+}
+
+// Policy is the effective subscription of a device for a game.
+type Policy struct {
+	Battery bool   `json:"battery"`
+	States  bool   `json:"states"`
+	Source  string `json:"source"` // "game", "system" or "none"
+}
+
+// EffectivePolicy evaluates rules: a game-level rule beats a system-level rule;
+// exclude means nothing syncs; no rule means not subscribed.
+func EffectivePolicy(subs []Subscription, deviceID string, g Game) Policy {
+	var sysRule, gameRule *Subscription
+	for i := range subs {
+		s := &subs[i]
+		if s.DeviceID != deviceID {
+			continue
+		}
+		if s.GameID == g.ID {
+			gameRule = s
+		} else if s.GameID == "" && s.SystemID == g.SystemID {
+			sysRule = s
+		}
+	}
+	pick := func(s *Subscription, src string) Policy {
+		if s.Mode == "exclude" {
+			return Policy{Source: src}
+		}
+		return Policy{Battery: s.SyncBattery, States: s.SyncStates, Source: src}
+	}
+	if gameRule != nil {
+		return pick(gameRule, "game")
+	}
+	if sysRule != nil {
+		return pick(sysRule, "system")
+	}
+	return Policy{Source: "none"}
+}
+
+// ---------- revisions ----------
+
+const revCols = `sha256, game_id, save_type, core_name, core_version, slot, byte_size, source_device_id, source_mtime, ingested_at, storage_path, thumbnail_path, metadata_json`
+
+func scanRevision(sc interface{ Scan(...any) error }) (Revision, error) {
+	var r Revision
+	var cv, src, thumb, meta sql.NullString
+	err := sc.Scan(&r.SHA256, &r.GameID, &r.SaveType, &r.CoreName, &cv, &r.Slot, &r.ByteSize, &src,
+		&r.SourceMtime, &r.IngestedAt, &r.StoragePath, &thumb, &meta)
+	r.CoreVersion, r.SourceDeviceID, r.ThumbnailPath, r.MetadataJSON = cv.String, src.String, thumb.String, meta.String
+	return r, err
+}
+
+// InsertRevision inserts a revision; an identical (sha, key) row is left untouched.
+// Returns true if a new row was written.
+func InsertRevision(ctx context.Context, q DBTX, r Revision) (bool, error) {
+	res, err := q.ExecContext(ctx, `INSERT OR IGNORE INTO save_revisions(`+revCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		r.SHA256, r.GameID, r.SaveType, r.CoreName, ns(r.CoreVersion), r.Slot, r.ByteSize, ns(r.SourceDeviceID),
+		r.SourceMtime, r.IngestedAt, r.StoragePath, ns(r.ThumbnailPath), ns(r.MetadataJSON))
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+func SetRevisionThumbnail(ctx context.Context, q DBTX, k SaveKey, sha, thumb string) error {
+	_, err := q.ExecContext(ctx, `UPDATE save_revisions SET thumbnail_path=? WHERE sha256=? AND game_id=? AND save_type=? AND core_name=? AND slot=?`,
+		thumb, sha, k.GameID, k.SaveType, k.CoreName, k.Slot)
+	return err
+}
+
+func GetRevision(ctx context.Context, q DBTX, k SaveKey, sha string) (Revision, error) {
+	r, err := scanRevision(q.QueryRowContext(ctx, `SELECT `+revCols+` FROM save_revisions
+		WHERE sha256=? AND game_id=? AND save_type=? AND core_name=? AND slot=?`, sha, k.GameID, k.SaveType, k.CoreName, k.Slot))
+	return r, notFound(err)
+}
+
+func RevisionsForGame(ctx context.Context, q DBTX, gameID string) ([]Revision, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+revCols+` FROM save_revisions WHERE game_id=? ORDER BY ingested_at DESC, source_mtime DESC`, gameID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Revision
+	for rows.Next() {
+		r, err := scanRevision(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ---------- active saves ----------
+
+func GetActive(ctx context.Context, q DBTX, k SaveKey) (ActiveSave, error) {
+	var a ActiveSave
+	a.SaveKey = k
+	err := q.QueryRowContext(ctx, `SELECT active_sha256, updated_at FROM active_saves WHERE game_id=? AND save_type=? AND core_name=? AND slot=?`,
+		k.GameID, k.SaveType, k.CoreName, k.Slot).Scan(&a.ActiveSHA256, &a.UpdatedAt)
+	return a, notFound(err)
+}
+
+func SetActive(ctx context.Context, q DBTX, k SaveKey, sha string) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO active_saves(game_id, save_type, core_name, slot, active_sha256, updated_at) VALUES(?,?,?,?,?,?)
+		ON CONFLICT(game_id, save_type, core_name, slot) DO UPDATE SET active_sha256=excluded.active_sha256, updated_at=excluded.updated_at`,
+		k.GameID, k.SaveType, k.CoreName, k.Slot, sha, Now())
+	return err
+}
+
+func ActiveForGame(ctx context.Context, q DBTX, gameID string) ([]ActiveSave, error) {
+	query := `SELECT game_id, save_type, core_name, slot, active_sha256, updated_at FROM active_saves`
+	var args []any
+	if gameID != "" {
+		query += ` WHERE game_id=?`
+		args = append(args, gameID)
+	}
+	rows, err := q.QueryContext(ctx, query+` ORDER BY game_id, save_type, core_name, slot`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ActiveSave
+	for rows.Next() {
+		var a ActiveSave
+		if err := rows.Scan(&a.GameID, &a.SaveType, &a.CoreName, &a.Slot, &a.ActiveSHA256, &a.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ---------- device sync state ----------
+
+func GetSyncState(ctx context.Context, q DBTX, deviceID string, k SaveKey) (SyncState, error) {
+	s := SyncState{DeviceID: deviceID, SaveKey: k}
+	var synced, pushed sql.NullString
+	var at sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT last_synced_sha256, last_synced_at, last_pushed_file_sha256 FROM device_sync_state
+		WHERE device_id=? AND game_id=? AND save_type=? AND core_name=? AND slot=?`,
+		deviceID, k.GameID, k.SaveType, k.CoreName, k.Slot).Scan(&synced, &at, &pushed)
+	s.LastSyncedSHA256, s.LastSyncedAt, s.LastPushedFileSHA256 = synced.String, at.Int64, pushed.String
+	return s, notFound(err)
+}
+
+// SetSyncState records that deviceID now holds canonical revision sha
+// (fileSHA is the hash of the bytes on disk, which differs when converted).
+func SetSyncState(ctx context.Context, q DBTX, deviceID string, k SaveKey, sha, fileSHA string) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO device_sync_state(device_id, game_id, save_type, core_name, slot, last_synced_sha256, last_synced_at, last_pushed_file_sha256)
+		VALUES(?,?,?,?,?,?,?,?)
+		ON CONFLICT(device_id, game_id, save_type, core_name, slot) DO UPDATE SET last_synced_sha256=excluded.last_synced_sha256,
+		last_synced_at=excluded.last_synced_at, last_pushed_file_sha256=excluded.last_pushed_file_sha256`,
+		deviceID, k.GameID, k.SaveType, k.CoreName, k.Slot, sha, Now(), ns(fileSHA))
+	return err
+}
+
+// ---------- conflicts ----------
+
+const conflictCols = `id, game_id, save_type, core_name, slot, device_id, incoming_sha256, expected_sha256, reason, status, created_at, resolved_at, incoming_path`
+
+func scanConflict(sc interface{ Scan(...any) error }) (Conflict, error) {
+	var c Conflict
+	var res sql.NullInt64
+	var path sql.NullString
+	err := sc.Scan(&c.ID, &c.GameID, &c.SaveType, &c.CoreName, &c.Slot, &c.DeviceID, &c.IncomingSHA256,
+		&c.ExpectedSHA256, &c.Reason, &c.Status, &c.CreatedAt, &res, &path)
+	c.ResolvedAt, c.IncomingPath = res.Int64, path.String
+	return c, err
+}
+
+func queryConflicts(ctx context.Context, q DBTX, where string, args ...any) ([]Conflict, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+conflictCols+` FROM conflicts `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Conflict
+	for rows.Next() {
+		c, err := scanConflict(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func ListConflicts(ctx context.Context, q DBTX, status string) ([]Conflict, error) {
+	if status == "" || status == "all" {
+		return queryConflicts(ctx, q, `ORDER BY created_at DESC, id DESC`)
+	}
+	return queryConflicts(ctx, q, `WHERE status=? ORDER BY created_at DESC, id DESC`, status)
+}
+
+func GetConflict(ctx context.Context, q DBTX, id int64) (Conflict, error) {
+	c, err := scanConflict(q.QueryRowContext(ctx, `SELECT `+conflictCols+` FROM conflicts WHERE id=?`, id))
+	return c, notFound(err)
+}
+
+func OpenConflictsForKey(ctx context.Context, q DBTX, k SaveKey) ([]Conflict, error) {
+	return queryConflicts(ctx, q, `WHERE game_id=? AND save_type=? AND core_name=? AND slot=? AND status='open' ORDER BY id`,
+		k.GameID, k.SaveType, k.CoreName, k.Slot)
+}
+
+// FindConflict looks for an existing conflict (any status) with the same key,
+// device, incoming sha and reason, used to keep detection idempotent.
+func FindConflict(ctx context.Context, q DBTX, k SaveKey, deviceID, incoming, reason string) (Conflict, error) {
+	c, err := scanConflict(q.QueryRowContext(ctx, `SELECT `+conflictCols+` FROM conflicts WHERE game_id=? AND save_type=? AND core_name=? AND slot=?
+		AND device_id=? AND incoming_sha256=? AND reason=? ORDER BY id DESC LIMIT 1`,
+		k.GameID, k.SaveType, k.CoreName, k.Slot, deviceID, incoming, reason))
+	return c, notFound(err)
+}
+
+func InsertConflict(ctx context.Context, q DBTX, c Conflict) (int64, error) {
+	res, err := q.ExecContext(ctx, `INSERT INTO conflicts(game_id, save_type, core_name, slot, device_id, incoming_sha256, expected_sha256, reason, status, created_at, incoming_path)
+		VALUES(?,?,?,?,?,?,?,?,'open',?,?)`, c.GameID, c.SaveType, c.CoreName, c.Slot, c.DeviceID, c.IncomingSHA256,
+		c.ExpectedSHA256, c.Reason, Now(), ns(c.IncomingPath))
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// SupersedeConflict replaces the incoming revision of an open conflict (a newer
+// divergent edit from the same device). The older revision stays in history.
+func SupersedeConflict(ctx context.Context, q DBTX, id int64, incoming, path string) error {
+	_, err := q.ExecContext(ctx, `UPDATE conflicts SET incoming_sha256=?, incoming_path=?, created_at=? WHERE id=? AND status='open'`,
+		incoming, ns(path), Now(), id)
+	return err
+}
+
+func ResolveConflict(ctx context.Context, q DBTX, id int64, status string) error {
+	res, err := q.ExecContext(ctx, `UPDATE conflicts SET status=?, resolved_at=? WHERE id=? AND status='open'`, status, Now(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("conflict %d is not open", id)
+	}
+	return nil
+}
+
+// ---------- unmatched ----------
+
+func RecordUnmatched(ctx context.Context, q DBTX, u Unmatched) error {
+	now := Now()
+	_, err := q.ExecContext(ctx, `INSERT INTO unmatched_paths(device_id, rel_path, system_id, stem, reason, first_seen, last_seen)
+		VALUES(?,?,?,?,?,?,?) ON CONFLICT(device_id, rel_path) DO UPDATE SET system_id=excluded.system_id, stem=excluded.stem,
+		reason=excluded.reason, last_seen=excluded.last_seen`, u.DeviceID, u.RelPath, ns(u.SystemID), ns(u.Stem), u.Reason, now, now)
+	return err
+}
+
+func ClearUnmatched(ctx context.Context, q DBTX, deviceID, relPath string) error {
+	_, err := q.ExecContext(ctx, `DELETE FROM unmatched_paths WHERE device_id=? AND rel_path=?`, deviceID, relPath)
+	return err
+}
+
+func ListUnmatched(ctx context.Context, q DBTX) ([]Unmatched, error) {
+	rows, err := q.QueryContext(ctx, `SELECT device_id, rel_path, system_id, stem, reason, first_seen, last_seen FROM unmatched_paths ORDER BY device_id, rel_path`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Unmatched
+	for rows.Next() {
+		var u Unmatched
+		var sys, stem sql.NullString
+		if err := rows.Scan(&u.DeviceID, &u.RelPath, &sys, &stem, &u.Reason, &u.FirstSeen, &u.LastSeen); err != nil {
+			return nil, err
+		}
+		u.SystemID, u.Stem = sys.String, stem.String
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// ---------- device stems ----------
+
+func SetDeviceStem(ctx context.Context, q DBTX, deviceID, gameID, stem string) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO device_game_stems(device_id, game_id, stem, updated_at) VALUES(?,?,?,?)
+		ON CONFLICT(device_id, game_id) DO UPDATE SET stem=excluded.stem, updated_at=excluded.updated_at`, deviceID, gameID, stem, Now())
+	return err
+}
+
+// DeviceStem returns the stem a device uses for a game, or "" if unknown.
+func DeviceStem(ctx context.Context, q DBTX, deviceID, gameID string) (string, error) {
+	var s string
+	err := q.QueryRowContext(ctx, `SELECT stem FROM device_game_stems WHERE device_id=? AND game_id=?`, deviceID, gameID).Scan(&s)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return s, err
+}
+
+func DeleteSyncStatesForGame(ctx context.Context, q DBTX, deviceID, gameID string) error {
+	_, err := q.ExecContext(ctx, `DELETE FROM device_sync_state WHERE device_id=? AND game_id=?`, deviceID, gameID)
+	return err
+}

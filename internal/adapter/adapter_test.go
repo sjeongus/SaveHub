@@ -1,0 +1,148 @@
+package adapter
+
+import (
+	"testing"
+
+	"savehub/internal/db"
+)
+
+func mustPreset(t *testing.T, preset, sys, core, dir, ext string) db.Adapter {
+	t.Helper()
+	a, err := FromPreset(preset, "dev", sys, core, dir, ext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func TestLayouts(t *testing.T) {
+	cases := []struct {
+		name    string
+		adapter db.Adapter
+		rel     string
+		want    *Match // nil = no match
+	}{
+		// RetroArch (sorted by core)
+		{"ra battery", mustPreset(t, "retroarch", "gba", "mgba", "mGBA", ".srm"),
+			"saves/mGBA/Pokemon Unbound.srm", &Match{Kind: KindBattery, Stem: "Pokemon Unbound", Slot: -1}},
+		{"ra state slot0", mustPreset(t, "retroarch", "gba", "mgba", "mGBA", ".srm"),
+			"states/mGBA/Pokemon Unbound.state", &Match{Kind: KindState, Stem: "Pokemon Unbound", Slot: 0}},
+		{"ra state slot3", mustPreset(t, "retroarch", "gba", "mgba", "mGBA", ".srm"),
+			"states/mGBA/Pokemon Unbound.state3", &Match{Kind: KindState, Stem: "Pokemon Unbound", Slot: 3}},
+		{"ra state auto", mustPreset(t, "retroarch", "gba", "mgba", "mGBA", ".srm"),
+			"states/mGBA/Pokemon Unbound.state.auto", &Match{Kind: KindState, Stem: "Pokemon Unbound", Slot: db.SlotAuto}},
+		{"ra thumb", mustPreset(t, "retroarch", "gba", "mgba", "mGBA", ".srm"),
+			"states/mGBA/Pokemon Unbound.state3.png", &Match{Kind: KindThumb, Stem: "Pokemon Unbound", Slot: 3}},
+		{"ra stem with dots", mustPreset(t, "retroarch", "snes", "snes9x", "Snes9x", ".srm"),
+			"saves/Snes9x/Super Mario World (U) [!].v1.1.srm", &Match{Kind: KindBattery, Stem: "Super Mario World (U) [!].v1.1", Slot: -1}},
+		{"ra wrong core dir", mustPreset(t, "retroarch", "gba", "mgba", "mGBA", ".srm"),
+			"saves/gpSP/Pokemon Unbound.srm", nil},
+		{"ra wrong ext", mustPreset(t, "retroarch", "gba", "mgba", "mGBA", ".srm"),
+			"saves/mGBA/Pokemon Unbound.sav", nil},
+		{"ra nested dir is not a stem", mustPreset(t, "retroarch", "gba", "mgba", "mGBA", ".srm"),
+			"saves/mGBA/sub/Pokemon.srm", nil},
+
+		// OnionOS
+		{"onion battery", mustPreset(t, "onion", "gba", "gpsp", "gpSP", ".srm"),
+			"Saves/CurrentProfile/saves/gpSP/Pokemon Unbound.srm", &Match{Kind: KindBattery, Stem: "Pokemon Unbound", Slot: -1}},
+		{"onion state", mustPreset(t, "onion", "gba", "gpsp", "gpSP", ".srm"),
+			"Saves/CurrentProfile/states/gpSP/Pokemon Unbound.state1", &Match{Kind: KindState, Stem: "Pokemon Unbound", Slot: 1}},
+		{"onion thumb", mustPreset(t, "onion", "gba", "gpsp", "gpSP", ".srm"),
+			"Saves/CurrentProfile/states/gpSP/Pokemon Unbound.state1.png", &Match{Kind: KindThumb, Stem: "Pokemon Unbound", Slot: 1}},
+		{"onion case sensitive", mustPreset(t, "onion", "gba", "gpsp", "gpSP", ".srm"),
+			"saves/CurrentProfile/saves/gpSP/Pokemon Unbound.srm", nil},
+
+		// muOS
+		{"muos battery", mustPreset(t, "muos", "gba", "mgba", "mGBA", ".srm"),
+			"MUOS/save/file/mGBA/Pokemon Unbound.srm", &Match{Kind: KindBattery, Stem: "Pokemon Unbound", Slot: -1}},
+		{"muos state", mustPreset(t, "muos", "gba", "mgba", "mGBA", ".srm"),
+			"MUOS/save/state/mGBA/Pokemon Unbound.state0", &Match{Kind: KindState, Stem: "Pokemon Unbound", Slot: 0}},
+		{"muos thumb", mustPreset(t, "muos", "gba", "mgba", "mGBA", ".srm"),
+			"MUOS/save/state/mGBA/Pokemon Unbound.state.png", &Match{Kind: KindThumb, Stem: "Pokemon Unbound", Slot: 0}},
+		{"muos ps1 .mcd", mustPreset(t, "muos", "ps1", "swanstation", "SwanStation", ".mcd"),
+			"MUOS/save/file/SwanStation/Final Fantasy VII (Disc 1).mcd", &Match{Kind: KindBattery, Stem: "Final Fantasy VII (Disc 1)", Slot: -1}},
+
+		// Syncthing conflict copies and ignored files
+		{"conflict battery", mustPreset(t, "retroarch", "gba", "mgba", "mGBA", ".srm"),
+			"saves/mGBA/Pokemon Unbound.sync-conflict-20261201-101500-ABCDEF1.srm",
+			&Match{Kind: KindBattery, Stem: "Pokemon Unbound", Slot: -1, ConflictCopy: true}},
+		{"conflict state", mustPreset(t, "retroarch", "gba", "mgba", "mGBA", ".srm"),
+			"states/mGBA/Pokemon Unbound.sync-conflict-20261201-101500-ABCDEF1.state2",
+			&Match{Kind: KindState, Stem: "Pokemon Unbound", Slot: 2, ConflictCopy: true}},
+		{"syncthing tmp ignored", mustPreset(t, "retroarch", "gba", "mgba", "mGBA", ".srm"),
+			"saves/mGBA/.syncthing.Pokemon Unbound.srm.tmp", nil},
+		{"stfolder ignored", mustPreset(t, "retroarch", "gba", "mgba", "mGBA", ".srm"),
+			".stfolder/saves/mGBA/x.srm", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewMatcher([]db.Adapter{tc.adapter})
+			if len(m.Errors) > 0 {
+				t.Fatalf("compile errors: %v", m.Errors)
+			}
+			got, ok := m.Match(tc.rel)
+			if tc.want == nil {
+				if ok {
+					t.Fatalf("expected no match, got %+v", got)
+				}
+				return
+			}
+			if !ok {
+				t.Fatalf("expected match for %q", tc.rel)
+			}
+			if got.Kind != tc.want.Kind || got.Stem != tc.want.Stem || got.Slot != tc.want.Slot || got.ConflictCopy != tc.want.ConflictCopy {
+				t.Fatalf("got kind=%s stem=%q slot=%d conflict=%v; want kind=%s stem=%q slot=%d conflict=%v",
+					got.Kind, got.Stem, got.Slot, got.ConflictCopy, tc.want.Kind, tc.want.Stem, tc.want.Slot, tc.want.ConflictCopy)
+			}
+		})
+	}
+}
+
+func TestRenderRoundTrip(t *testing.T) {
+	for _, preset := range PresetNames() {
+		a := mustPreset(t, preset, "gba", "mgba", "mGBA", ".sav")
+		m := NewMatcher([]db.Adapter{a})
+		for _, slot := range []int{0, 1, 9, db.SlotAuto} {
+			rel, err := Render(a.StateTemplate, a.BatteryExt, a.CoreName, "Metroid Fusion", slot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok := m.Match(rel)
+			if !ok || got.Kind != KindState || got.Slot != slot || got.Stem != "Metroid Fusion" {
+				t.Fatalf("%s slot %d: rendered %q, matched %+v ok=%v", preset, slot, rel, got, ok)
+			}
+		}
+		rel, _ := Render(a.BatteryTemplate, a.BatteryExt, a.CoreName, "Metroid Fusion", -1)
+		if got, ok := m.Match(rel); !ok || got.Kind != KindBattery {
+			t.Fatalf("%s battery round trip failed for %q", preset, rel)
+		}
+	}
+}
+
+func TestSlotnAndCorePlaceholders(t *testing.T) {
+	a := db.Adapter{SystemID: "psp", CoreName: "ppsspp", BatteryExt: ".bin",
+		BatteryTemplate: "{core}/SAVEDATA/{stem}{ext}", StateTemplate: "{core}/PPSSPP_STATE/{stem}_{slotn}.ppst"}
+	m := NewMatcher([]db.Adapter{a})
+	got, ok := m.Match("ppsspp/PPSSPP_STATE/ULUS10336_1.00_4.ppst")
+	if !ok || got.Kind != KindState || got.Slot != 4 || got.Stem != "ULUS10336_1.00" {
+		t.Fatalf("unexpected %+v %v", got, ok)
+	}
+	if _, err := Render(a.StateTemplate, a.BatteryExt, a.CoreName, "X", db.SlotAuto); err == nil {
+		t.Fatal("expected error rendering auto slot into {slotn}")
+	}
+}
+
+func TestRenderRejectsTraversal(t *testing.T) {
+	if _, err := Render("saves/{stem}.srm", ".srm", "", "../etc/passwd", -1); err == nil {
+		t.Fatal("expected traversal rejection")
+	}
+}
+
+func TestCompileErrors(t *testing.T) {
+	if _, err := Compile("saves/game.srm", ".srm", ""); err == nil {
+		t.Fatal("template without {stem} must fail")
+	}
+	if _, err := Compile("{stem}.{slot}.{slotn}", ".srm", ""); err == nil {
+		t.Fatal("two slot placeholders must fail")
+	}
+}

@@ -1,0 +1,168 @@
+// Package adapter compiles device path templates into matchers and renderers.
+//
+// Template placeholders:
+//
+//	{stem}   game filename stem (no directory separators)
+//	{ext}    the adapter's battery_ext (e.g. ".srm"), matched literally
+//	{slot}   RetroArch slot suffix: "" = slot 0, "N" = slot N, ".auto" = auto slot
+//	{slotn}  plain numeric slot (always digits)
+//	{core}   the adapter's core_name, matched literally
+//
+// Everything else is matched literally. Paths always use forward slashes and are
+// relative to the device folder root.
+package adapter
+
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"savehub/internal/db"
+)
+
+var placeholderRe = regexp.MustCompile(`\{(stem|ext|slot|slotn|core)\}`)
+
+// Template is a compiled path template.
+type Template struct {
+	Raw      string
+	re       *regexp.Regexp
+	slotKind string // "", "slot" or "slotn"
+}
+
+// Fields extracted by a successful match.
+type Fields struct {
+	Stem string
+	Slot int
+}
+
+// Compile turns a template into an anchored regular expression.
+func Compile(tmpl, ext, core string) (*Template, error) {
+	tmpl = strings.TrimPrefix(strings.ReplaceAll(tmpl, "\\", "/"), "/")
+	if tmpl == "" {
+		return nil, fmt.Errorf("empty template")
+	}
+	if !strings.Contains(tmpl, "{stem}") {
+		return nil, fmt.Errorf("template %q has no {stem}", tmpl)
+	}
+	t := &Template{Raw: tmpl}
+	var b strings.Builder
+	b.WriteString("^")
+	last := 0
+	seen := map[string]bool{}
+	for _, loc := range placeholderRe.FindAllStringSubmatchIndex(tmpl, -1) {
+		b.WriteString(regexp.QuoteMeta(tmpl[last:loc[0]]))
+		name := tmpl[loc[2]:loc[3]]
+		switch name {
+		case "stem":
+			if seen["stem"] {
+				b.WriteString(`(?:[^/]+?)`) // repeated stem: not captured twice
+			} else {
+				b.WriteString(`(?P<stem>[^/]+?)`)
+			}
+		case "ext":
+			b.WriteString(regexp.QuoteMeta(ext))
+		case "core":
+			b.WriteString(regexp.QuoteMeta(core))
+		case "slot":
+			if t.slotKind != "" {
+				return nil, fmt.Errorf("template %q has more than one slot placeholder", tmpl)
+			}
+			t.slotKind = "slot"
+			b.WriteString(`(?P<slot>\d+|\.auto)?`)
+		case "slotn":
+			if t.slotKind != "" {
+				return nil, fmt.Errorf("template %q has more than one slot placeholder", tmpl)
+			}
+			t.slotKind = "slotn"
+			b.WriteString(`(?P<slot>\d+)`)
+		}
+		seen[name] = true
+		last = loc[1]
+	}
+	b.WriteString(regexp.QuoteMeta(tmpl[last:]))
+	b.WriteString("$")
+	re, err := regexp.Compile(b.String())
+	if err != nil {
+		return nil, err
+	}
+	t.re = re
+	return t, nil
+}
+
+// HasSlot reports whether the template carries a slot placeholder.
+func (t *Template) HasSlot() bool { return t.slotKind != "" }
+
+// Match extracts fields from a device-relative path.
+func (t *Template) Match(rel string) (Fields, bool) {
+	m := t.re.FindStringSubmatch(rel)
+	if m == nil {
+		return Fields{}, false
+	}
+	f := Fields{Slot: db.SlotBattery}
+	for i, name := range t.re.SubexpNames() {
+		switch name {
+		case "stem":
+			f.Stem = m[i]
+		case "slot":
+			f.Slot = parseSlot(m[i])
+		}
+	}
+	if strings.TrimSpace(f.Stem) == "" {
+		return Fields{}, false
+	}
+	if t.slotKind == "" {
+		f.Slot = db.SlotBattery
+	}
+	return f, true
+}
+
+func parseSlot(s string) int {
+	switch s {
+	case "":
+		return 0
+	case ".auto":
+		return db.SlotAuto
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// Render produces a device-relative path for stem/slot.
+func Render(tmpl, ext, core, stem string, slot int) (string, error) {
+	tmpl = strings.TrimPrefix(strings.ReplaceAll(tmpl, "\\", "/"), "/")
+	if strings.ContainsAny(stem, "/\\") || stem == "" || stem == "." || stem == ".." {
+		return "", fmt.Errorf("invalid stem %q", stem)
+	}
+	var rerr error
+	out := placeholderRe.ReplaceAllStringFunc(tmpl, func(ph string) string {
+		switch ph {
+		case "{stem}":
+			return stem
+		case "{ext}":
+			return ext
+		case "{core}":
+			return core
+		case "{slot}":
+			switch {
+			case slot == db.SlotAuto:
+				return ".auto"
+			case slot <= 0:
+				return ""
+			default:
+				return strconv.Itoa(slot)
+			}
+		case "{slotn}":
+			if slot < 0 {
+				rerr = fmt.Errorf("slot %d cannot be rendered into {slotn}", slot)
+				return ""
+			}
+			return strconv.Itoa(slot)
+		}
+		return ph
+	})
+	return out, rerr
+}

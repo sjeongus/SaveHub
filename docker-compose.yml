@@ -1,0 +1,60 @@
+# Sidecar mode: SaveHub + Syncthing on one Docker network, sharing ./devices.
+#
+#   1. cp .env.example .env   and set SYNCTHING_API_KEY (any long random string;
+#      it is injected into Syncthing via STGUIAPIKEY, so both sides agree).
+#   2. docker compose up -d
+#   3. Open Syncthing at http://<nas>:8384, pair each handheld and create ONE
+#      folder per device with path /devices/<device_id>.
+#   4. Open SaveHub at http://<nas>:8080 → Setup: add devices + adapters.
+#
+# For an existing Syncthing install use docker-compose.external.yml instead.
+services:
+  savehub:
+    build: .
+    image: savehub:latest
+    container_name: savehub
+    restart: unless-stopped
+    depends_on:
+      - syncthing
+    ports:
+      - "8080:8080"
+    environment:
+      - TZ=${TZ:-America/Los_Angeles}
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - SYNCTHING_URL=http://syncthing:8384
+      - SYNCTHING_API_KEY=${SYNCTHING_API_KEY:?set SYNCTHING_API_KEY in .env}
+      - DEBOUNCE_SECONDS=${DEBOUNCE_SECONDS:-15}
+      - DRY_RUN=${DRY_RUN:-false}
+      - AUTO_CREATE_GAMES=${AUTO_CREATE_GAMES:-false}
+    volumes:
+      - ./config:/config
+      - ./data:/data
+      - ./devices:/devices
+    networks:
+      - savehub
+
+  syncthing:
+    image: lscr.io/linuxserver/syncthing:latest
+    container_name: syncthing
+    hostname: savehub-nas
+    restart: unless-stopped
+    environment:
+      - TZ=${TZ:-America/Los_Angeles}
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - STGUIAPIKEY=${SYNCTHING_API_KEY}
+    volumes:
+      - ./syncthing-config:/config
+      - ./devices:/devices
+    ports:
+      - "8384:8384"        # web GUI / REST API
+      - "22000:22000/tcp"  # sync protocol
+      - "22000:22000/udp"
+      - "21027:21027/udp"  # local discovery
+    networks:
+      - savehub
+
+networks:
+  savehub:
+    name: savehub

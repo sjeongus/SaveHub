@@ -1,0 +1,424 @@
+package engine
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+
+	"savehub/internal/adapter"
+	"savehub/internal/db"
+	"savehub/internal/plugins"
+	"savehub/internal/validate"
+	"savehub/internal/vault"
+)
+
+var errUnknownGame = errors.New("unknown game")
+
+// Outcome describes what ingestion decided for a path (returned for tests/CLI).
+type Outcome string
+
+const (
+	OutIgnored          Outcome = "ignored"
+	OutRemoved          Outcome = "removed"
+	OutUnmatched        Outcome = "unmatched"
+	OutUnknownGame      Outcome = "unknown_game"
+	OutZeroByte         Outcome = "zero_byte"
+	OutLoopback         Outcome = "loopback"
+	OutInSync           Outcome = "in_sync"
+	OutSnapshotOnly     Outcome = "snapshot_only"
+	OutConflictCopy     Outcome = "conflict_copy"
+	OutDiverged         Outcome = "diverged"
+	OutAlreadyDecided   Outcome = "already_decided"
+	OutFailedValidation Outcome = "failed_validation"
+	OutPromoted         Outcome = "promoted"
+	OutError            Outcome = "error"
+)
+
+// ProcessPath ingests one device file (after debounce). Safe to call repeatedly.
+func (e *Engine) ProcessPath(ctx context.Context, device, rel string) Outcome {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out, err := e.ingest(ctx, device, rel)
+	if err != nil {
+		e.log.Error("ingest failed", "device", device, "path", rel, "err", err)
+		return OutError
+	}
+	return out
+}
+
+func (e *Engine) ingest(ctx context.Context, device, rel string) (Outcome, error) {
+	d, m, ok := e.device(device)
+	if !ok {
+		return OutIgnored, nil
+	}
+	if adapter.IsIgnored(rel) {
+		return OutIgnored, nil
+	}
+	abs := filepath.Join(e.DeviceRoot(d), filepath.FromSlash(rel))
+	st, err := os.Stat(abs)
+	if errors.Is(err, os.ErrNotExist) {
+		e.remember(device, rel, nil)
+		e.log.Debug("file gone; deletions are never propagated", "device", device, "path", rel)
+		return OutRemoved, nil
+	}
+	if err != nil {
+		return OutError, err
+	}
+	if st.IsDir() {
+		return OutIgnored, nil
+	}
+
+	mt, ok := m.Match(rel)
+	if !ok {
+		e.recordUnmatched(ctx, db.Unmatched{DeviceID: device, RelPath: rel, Reason: "no_adapter_match"})
+		e.remember(device, rel, st)
+		return OutUnmatched, nil
+	}
+	if mt.Kind == adapter.KindThumb {
+		if mt.ConflictCopy {
+			e.remember(device, rel, st)
+			return OutIgnored, nil // thumbnails are derivative; the state conflict copy is what matters
+		}
+		srel, err := mt.StateRel()
+		if err != nil {
+			return OutError, err
+		}
+		return e.ingest(ctx, device, srel)
+	}
+
+	game, err := e.resolveGame(ctx, mt)
+	if errors.Is(err, errUnknownGame) {
+		e.recordUnmatched(ctx, db.Unmatched{DeviceID: device, RelPath: rel, SystemID: mt.Adapter.SystemID, Stem: mt.Stem, Reason: "unknown_game"})
+		e.remember(device, rel, st)
+		return OutUnknownGame, nil
+	}
+	if err != nil {
+		return OutError, err
+	}
+
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return OutError, err
+	}
+	if len(data) == 0 {
+		e.log.Warn("rejected zero-byte file", "device", device, "path", rel)
+		e.recordUnmatched(ctx, db.Unmatched{DeviceID: device, RelPath: rel, SystemID: mt.Adapter.SystemID, Stem: mt.Stem, Reason: "zero_byte"})
+		e.remember(device, rel, st)
+		return OutZeroByte, nil
+	}
+	if !e.cfg.DryRun {
+		db.ClearUnmatched(ctx, e.store.DB, device, rel)
+	}
+
+	key := db.SaveKey{GameID: game.ID, SaveType: mt.SaveType(), CoreName: mt.CoreName(), Slot: mt.Slot}
+	if key.SaveType == db.SaveBattery {
+		key.Slot = db.SlotBattery
+	}
+
+	canonical, err := e.toCanonical(mt.Adapter, key.SaveType, data)
+	if err != nil {
+		return OutError, fmt.Errorf("converter %s: %w", mt.Adapter.ConverterID, err)
+	}
+	fileSHA, sha := vault.HashBytes(data), vault.HashBytes(canonical)
+
+	sync, err := db.GetSyncState(ctx, e.store.DB, device, key)
+	if err != nil && !errors.Is(err, db.ErrNotFound) {
+		return OutError, err
+	}
+
+	// Loop prevention: this is (still) what we last pushed to / received from this device.
+	if !mt.ConflictCopy && (fileSHA == sync.LastPushedFileSHA256 || sha == sync.LastSyncedSHA256) {
+		if key.SaveType == db.SaveState {
+			e.attachThumbnailIfMissing(ctx, d, mt, game, key, sha)
+		}
+		e.remember(device, rel, st)
+		return OutLoopback, nil
+	}
+
+	active, err := db.GetActive(ctx, e.store.DB, key)
+	hasActive := err == nil
+	if err != nil && !errors.Is(err, db.ErrNotFound) {
+		return OutError, err
+	}
+
+	vkind := validate.Battery
+	if key.SaveType == db.SaveState {
+		vkind = validate.State
+	}
+	verr := validate.Bytes(canonical, vkind)
+
+	subs, err := db.ListSubscriptions(ctx, e.store.DB, device)
+	if err != nil {
+		return OutError, err
+	}
+	pol := db.EffectivePolicy(subs, device, game)
+	subscribed := (key.SaveType == db.SaveBattery && pol.Battery) || (key.SaveType == db.SaveState && pol.States)
+
+	openConf, err := db.OpenConflictsForKey(ctx, e.store.DB, key)
+	if err != nil {
+		return OutError, err
+	}
+
+	// ---- decide ----
+	var out Outcome
+	switch {
+	case verr != nil:
+		out = OutFailedValidation
+	case hasActive && sha == active.ActiveSHA256 && !mt.ConflictCopy:
+		out = OutInSync
+	case !subscribed:
+		out = OutSnapshotOnly
+	case mt.ConflictCopy:
+		out = OutConflictCopy
+	case len(openConf) > 0:
+		out = OutDiverged // key is paused; every new divergent edit is queued for review
+	case hasActive && sync.LastSyncedSHA256 != active.ActiveSHA256:
+		out = OutDiverged
+	default:
+		out = OutPromoted
+	}
+	if out == OutDiverged || out == OutConflictCopy || out == OutFailedValidation {
+		reason := map[Outcome]string{OutDiverged: db.ReasonDiverged, OutConflictCopy: db.ReasonSyncthingConflict, OutFailedValidation: db.ReasonFailedValidation}[out]
+		if prev, err := db.FindConflict(ctx, e.store.DB, key, device, sha, reason); err == nil && prev.Status != db.StatusOpen {
+			out = OutAlreadyDecided // the user already ruled on exactly this content
+		}
+	}
+
+	e.log.Info("ingest", "device", device, "path", rel, "game", game.ID, "type", key.SaveType,
+		"core", key.CoreName, "slot", key.Slot, "sha", short(sha), "outcome", out, "dry_run", e.cfg.DryRun)
+	if e.cfg.DryRun {
+		return out, nil
+	}
+
+	// ---- apply: every revision is snapshotted before anything else ----
+	meta := map[string]any{"source_path": rel, "source_core": mt.Adapter.CoreName}
+	if verr != nil {
+		meta["validation_error"] = verr.Error()
+	}
+	rev, err := e.snapshot(ctx, d, mt.Adapter, game, key, data, canonical, st.ModTime().Unix(), meta)
+	if err != nil {
+		return OutError, err
+	}
+	if key.SaveType == db.SaveState && !mt.ConflictCopy {
+		e.attachThumbnailIfMissing(ctx, d, mt, game, key, rev.SHA256)
+	}
+	db.SetDeviceStem(ctx, e.store.DB, device, game.ID, mt.Stem)
+
+	expected := ""
+	if hasActive {
+		expected = active.ActiveSHA256
+	}
+
+	switch out {
+	case OutInSync:
+		err = db.SetSyncState(ctx, e.store.DB, device, key, sha, fileSHA)
+	case OutSnapshotOnly, OutAlreadyDecided:
+		// nothing beyond the snapshot
+	case OutFailedValidation:
+		err = e.openConflict(ctx, key, device, sha, expected, db.ReasonFailedValidation, rel, false)
+	case OutConflictCopy:
+		err = e.openConflict(ctx, key, device, sha, expected, db.ReasonSyncthingConflict, rel, false)
+		e.q.add(device, mt.OriginalRel) // make sure the other side of the conflict is snapshotted too
+	case OutDiverged:
+		err = e.openConflict(ctx, key, device, sha, expected, db.ReasonDiverged, rel, true)
+	case OutPromoted:
+		err = e.store.InTx(ctx, func(tx *sql.Tx) error {
+			if err := db.SetActive(ctx, tx, key, sha); err != nil {
+				return err
+			}
+			return db.SetSyncState(ctx, tx, device, key, sha, fileSHA)
+		})
+		if err == nil {
+			e.materialize(game, key, rev, canonical)
+			err = e.reconcile(ctx, key, "")
+		}
+	}
+	if err != nil {
+		return OutError, err
+	}
+	e.remember(device, rel, st)
+	return out, nil
+}
+
+// openConflict inserts a conflict row, or (supersede=true) replaces the incoming
+// sha of this device's existing open conflict on the same key.
+func (e *Engine) openConflict(ctx context.Context, key db.SaveKey, device, incoming, expected, reason, rel string, supersede bool) error {
+	if prev, err := db.FindConflict(ctx, e.store.DB, key, device, incoming, reason); err == nil && prev.Status == db.StatusOpen {
+		return nil // idempotent
+	}
+	if supersede {
+		open, err := db.OpenConflictsForKey(ctx, e.store.DB, key)
+		if err != nil {
+			return err
+		}
+		for _, c := range open {
+			if c.DeviceID == device && c.Reason == reason {
+				e.log.Warn("conflict superseded by newer divergent edit", "conflict", c.ID, "device", device, "sha", short(incoming))
+				return db.SupersedeConflict(ctx, e.store.DB, c.ID, incoming, rel)
+			}
+		}
+	}
+	id, err := db.InsertConflict(ctx, e.store.DB, db.Conflict{SaveKey: key, DeviceID: device, IncomingSHA256: incoming,
+		ExpectedSHA256: expected, Reason: reason, IncomingPath: rel})
+	if err == nil {
+		e.log.Warn("conflict opened; outbound pushes for this save are paused", "conflict", id, "key", key.String(), "device", device, "reason", reason)
+	}
+	return err
+}
+
+// snapshot writes canonical bytes (and raw device bytes when a converter changed
+// them) into history and records the revision. Idempotent.
+func (e *Engine) snapshot(ctx context.Context, d db.Device, a db.Adapter, game db.Game, key db.SaveKey, raw, canonical []byte, mtime int64, meta map[string]any) (db.Revision, error) {
+	sha := vault.HashBytes(canonical)
+	if existing, err := db.GetRevision(ctx, e.store.DB, key, sha); err == nil && e.vault.Exists(existing.StoragePath, "") {
+		return existing, nil
+	}
+	var storage string
+	if key.SaveType == db.SaveBattery {
+		storage = vault.BatteryPath(game.SystemID, gameDir(game.ID), sha, a.BatteryExt)
+	} else {
+		storage = vault.StatePath(game.SystemID, gameDir(game.ID), key.CoreName, key.Slot, sha, ".state")
+	}
+	if err := e.vault.Put(storage, canonical); err != nil {
+		return db.Revision{}, err
+	}
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	if fileSHA := vault.HashBytes(raw); fileSHA != sha {
+		rp := vault.RawPath(game.SystemID, gameDir(game.ID), fileSHA, a.BatteryExt)
+		if err := e.vault.Put(rp, raw); err != nil {
+			return db.Revision{}, err
+		}
+		meta["raw_sha256"], meta["raw_path"] = fileSHA, rp
+	}
+	if parsed := plugins.ParseAll(canonical, game.SystemID, key.SaveType); len(parsed) > 0 {
+		meta["parsed"] = parsed
+	}
+	mj, _ := json.Marshal(meta)
+	rev := db.Revision{SHA256: sha, GameID: game.ID, SaveType: key.SaveType, CoreName: key.CoreName,
+		Slot: key.Slot, ByteSize: int64(len(canonical)), SourceDeviceID: d.ID, SourceMtime: mtime,
+		IngestedAt: db.Now(), StoragePath: storage, MetadataJSON: string(mj)}
+	if key.SaveType == db.SaveState {
+		rev.CoreVersion = a.CoreVersion
+	}
+	if _, err := db.InsertRevision(ctx, e.store.DB, rev); err != nil {
+		return db.Revision{}, err
+	}
+	return db.GetRevision(ctx, e.store.DB, key, sha)
+}
+
+// attachThumbnailIfMissing pairs a state's sibling screenshot with its revision.
+func (e *Engine) attachThumbnailIfMissing(ctx context.Context, d db.Device, mt adapter.Match, game db.Game, key db.SaveKey, sha string) {
+	if e.cfg.DryRun || mt.Adapter.StateThumbTemplate == "" {
+		return
+	}
+	rev, err := db.GetRevision(ctx, e.store.DB, key, sha)
+	if err != nil || rev.ThumbnailPath != "" {
+		return
+	}
+	trel, err := adapter.Render(mt.Adapter.StateThumbTemplate, mt.Adapter.BatteryExt, mt.Adapter.CoreName, mt.Stem, mt.Slot)
+	if err != nil {
+		return
+	}
+	img, err := os.ReadFile(filepath.Join(e.DeviceRoot(d), filepath.FromSlash(trel)))
+	if err != nil {
+		return
+	}
+	if err := validate.Bytes(img, validate.Thumbnail); err != nil {
+		e.log.Warn("ignoring invalid thumbnail", "device", d.ID, "path", trel, "err", err)
+		return
+	}
+	tp := vault.ThumbPath(game.SystemID, gameDir(game.ID), vault.HashBytes(img))
+	if err := e.vault.Put(tp, img); err != nil {
+		e.log.Error("store thumbnail", "err", err)
+		return
+	}
+	db.SetRevisionThumbnail(ctx, e.store.DB, key, sha, tp)
+	e.rememberPath(d.ID, trel)
+}
+
+func (e *Engine) toCanonical(a db.Adapter, saveType string, data []byte) ([]byte, error) {
+	conv, err := plugins.Converter(a.ConverterID)
+	if err != nil || conv == nil {
+		return data, err
+	}
+	return conv.ToCanonical(data, plugins.ConvertRequest{SystemID: a.SystemID, SaveType: saveType, Core: a.CoreName, Ext: a.BatteryExt})
+}
+
+func (e *Engine) fromCanonical(a db.Adapter, saveType string, data []byte) ([]byte, error) {
+	conv, err := plugins.Converter(a.ConverterID)
+	if err != nil || conv == nil {
+		return data, err
+	}
+	return conv.FromCanonical(data, plugins.ConvertRequest{SystemID: a.SystemID, SaveType: saveType, Core: a.CoreName, Ext: a.BatteryExt})
+}
+
+func (e *Engine) resolveGame(ctx context.Context, mt adapter.Match) (db.Game, error) {
+	g, err := db.ResolveStem(ctx, e.store.DB, mt.Adapter.SystemID, mt.Stem)
+	if err == nil {
+		return g, nil
+	}
+	if !errors.Is(err, db.ErrNotFound) {
+		return g, err
+	}
+	if !e.cfg.AutoCreateGames {
+		return g, errUnknownGame
+	}
+	id, err := NewGameID(ctx, e.store.DB, mt.Adapter.SystemID, mt.Stem)
+	if err != nil {
+		return g, err
+	}
+	g = db.Game{ID: id, SystemID: mt.Adapter.SystemID, CanonicalStem: mt.Stem}
+	if e.cfg.DryRun {
+		return g, nil
+	}
+	if err := db.InsertGame(ctx, e.store.DB, g); err != nil {
+		return g, err
+	}
+	e.log.Info("auto-created game", "game", id, "stem", mt.Stem)
+	return g, nil
+}
+
+func (e *Engine) recordUnmatched(ctx context.Context, u db.Unmatched) {
+	e.log.Debug("unmatched path", "device", u.DeviceID, "path", u.RelPath, "reason", u.Reason)
+	if e.cfg.DryRun {
+		return
+	}
+	if err := db.RecordUnmatched(ctx, e.store.DB, u); err != nil {
+		e.log.Error("record unmatched", "err", err)
+	}
+}
+
+// materialize mirrors the active revision into DATA_DIR/vault for browsing/backup.
+func (e *Engine) materialize(game db.Game, key db.SaveKey, rev db.Revision, canonical []byte) {
+	if e.cfg.DryRun {
+		return
+	}
+	var rel string
+	if key.SaveType == db.SaveBattery {
+		rel = path.Join(game.SystemID, game.CanonicalStem+path.Ext(rev.StoragePath))
+	} else {
+		slot, _ := adapter.Render("{slot}", "", "", "x", key.Slot)
+		rel = path.Join(game.SystemID, "states", key.CoreName, game.CanonicalStem+".state"+slot)
+	}
+	dst, err := vault.SafeJoin(e.cfg.VaultDir(), rel)
+	if err == nil {
+		err = vault.AtomicWrite(dst, canonical)
+	}
+	if err != nil {
+		e.log.Warn("materialize vault view", "err", err)
+	}
+}
+
+func short(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}
