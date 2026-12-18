@@ -74,8 +74,9 @@ async function viewMatrix(el) {
   const hasAdapter = (dev, sys) => !!(m.adapter_systems[dev] || {})[sys];
 
   let html = `<h2>Subscriptions</h2>
-  <p class="muted">Rows are systems and their games, columns are devices. <b>B</b> = battery saves, <b>S</b> = save states (same core only).
-  Game rows inherit from their system unless overridden (↺ clears an override).</p>
+  <p class="muted">Pick the systems each device should sync. Rows are systems and their games, columns are devices.
+  <b>B</b> = battery saves, <b>S</b> = save states (only between identical cores). SaveHub writes each save into the folder
+  that device's frontend expects for that system (shown under the checkboxes). Game rows inherit from their system unless overridden (↺ clears an override).</p>
   <div class="panel scroll"><table><thead><tr><th>System / Game</th>`;
   for (const d of m.devices) html += `<th class="cell">${esc(d.display_name)}<br><span class="muted mono">${esc(d.id)}</span></th>`;
   html += `</tr></thead><tbody>`;
@@ -89,9 +90,11 @@ async function viewMatrix(el) {
       }
       const r = sysRule(d.id, sys.id);
       const on = r && r.mode === "include";
+      const cores = ((m.adapter_cores[d.id] || {})[sys.id] || []).join(", ");
       html += `<td class="cell">
         <label><input type="checkbox" data-kind="sys" data-dev="${esc(d.id)}" data-sys="${esc(sys.id)}" data-field="b" ${on && r.sync_battery ? "checked" : ""}>B</label>
-        <label><input type="checkbox" data-kind="sys" data-dev="${esc(d.id)}" data-sys="${esc(sys.id)}" data-field="s" ${on && r.sync_states ? "checked" : ""}>S</label></td>`;
+        <label><input type="checkbox" data-kind="sys" data-dev="${esc(d.id)}" data-sys="${esc(sys.id)}" data-field="s" ${on && r.sync_states ? "checked" : ""}>S</label>
+        <div class="muted" style="font-size:11px;font-weight:normal">${esc(cores)}</div></td>`;
     }
     html += `</tr>`;
     for (const g of m.games.filter((g) => g.system_id === sys.id)) {
@@ -301,7 +304,13 @@ async function viewSetup(el) {
   const gameOpts = (sys) =>
     games.filter((g) => !sys || g.system_id === sys).map((g) => `<option value="${esc(g.id)}">${esc(g.canonical_stem)} (${esc(g.id)})</option>`).join("");
 
-  let html = `<h2>Setup</h2>`;
+  let html = `<h2>Setup</h2>
+    <div class="panel"><h3>Detect layouts</h3>
+    <p class="muted">Looks at every device folder, recognises RetroArch / OnionOS / muOS core folders, maps them to systems and finds the games.
+    Preview first; Apply registers folders, games and aliases (device files are never touched).</p>
+    <div class="actions"><button id="disc-preview">Preview</button><button class="primary" id="disc-apply">Apply</button>
+    <label class="muted"><input type="checkbox" id="disc-sub"> also subscribe devices to their detected systems</label></div>
+    <div id="disc-out"></div></div>`;
 
   html += `<div class="panel"><h3>Unmatched files (${unmatched.length})</h3>`;
   if (!unmatched.length) html += `<p class="muted">Everything on the devices maps to a known game.</p>`;
@@ -377,6 +386,33 @@ async function viewSetup(el) {
       <label>Cover path (in COVERS_DIR)<input name="cover_path" placeholder="gba/Pokemon Unbound.png"></label>
       <button class="primary">Add game</button></form></div>`;
   el.innerHTML = html;
+
+  const showDiscovery = (r) => {
+    let h = "";
+    for (const d of r.devices) {
+      h += `<h3>${esc(d.device)} <span class="muted">${esc(d.layout)} · ${esc(d.systems.join(", "))}</span></h3><table><tr><th>Folder</th><th>Systems</th><th>Ext</th><th>Files</th></tr>`;
+      for (const f of d.folders) h += `<tr><td class="mono">${esc(f.path)}</td><td>${esc(f.systems.join(", "))}</td><td>${esc(f.battery_ext)}</td><td>${f.files}</td></tr>`;
+      for (const u of d.unknown_folders || []) h += `<tr><td class="mono">${esc(u)}</td><td class="muted" colspan="3">not recognised</td></tr>`;
+      h += `</table>`;
+    }
+    h += `<h3>Games (${r.games.length})</h3><table><tr><th>System</th><th>Game</th><th>Also named</th></tr>`;
+    for (const g of r.games) h += `<tr><td>${esc(g.system)}</td><td>${esc(g.canonical_stem)}${g.existing_game_id ? ' <span class="muted">(existing)</span>' : ""}</td><td>${esc((g.aliases || []).join(" | "))}</td></tr>`;
+    h += `</table>`;
+    if (r.needs_system.length) {
+      h += `<h3>Needs a system (${r.needs_system.length})</h3><p class="muted">These live in a folder shared by several systems. After applying, classify them under Unmatched files.</p><ul>`;
+      for (const n of r.needs_system) h += `<li>${esc(n.stem)} <span class="muted">(${esc(n.candidate_systems.join(" or "))})</span></li>`;
+      h += `</ul>`;
+    }
+    $("#disc-out").innerHTML = h;
+  };
+  $("#disc-preview").addEventListener("click", () => guarded(async () => showDiscovery(await api("POST", "/api/discover", { apply: false }))));
+  $("#disc-apply").addEventListener("click", () =>
+    guarded(async () => {
+      const r = await api("POST", "/api/discover", { apply: true, subscribe: $("#disc-sub").checked });
+      showDiscovery(r);
+      toast("Layouts registered");
+    })
+  );
 
   const formObj = (f) => Object.fromEntries([...new FormData(f).entries()].filter(([, v]) => v !== ""));
   $("#fdev").addEventListener("submit", (e) => {

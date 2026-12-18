@@ -1,0 +1,555 @@
+// Package discover detects how each registered device lays out its saves and
+// proposes (or, with Apply, registers) adapters and games, so that SaveHub
+// can be organised by system without manual per-core configuration.
+//
+// It is read-only towards device folders: it only lists directories. With
+// Apply it writes adapters, games and aliases to the database; never files.
+package discover
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"text/tabwriter"
+
+	"savehub/internal/adapter"
+	"savehub/internal/catalog"
+	"savehub/internal/db"
+	"savehub/internal/engine"
+)
+
+// layout is a known frontend directory structure.
+type layout struct {
+	name, saves, states string
+}
+
+var layouts = []layout{
+	{"retroarch", "saves", "states"},
+	{"onion", "Saves/CurrentProfile/saves", "Saves/CurrentProfile/states"},
+	{"muos", "MUOS/save/file", "MUOS/save/state"},
+}
+
+// Folder is one detected core folder on a device.
+type Folder struct {
+	Path     string   `json:"path"`
+	Core     string   `json:"core"`
+	Systems  []string `json:"systems"`
+	Ext      string   `json:"battery_ext"`
+	Saves    int      `json:"files"`
+	Adapters []int64  `json:"adapter_ids,omitempty"`
+}
+
+// Device is the detected layout of one device.
+type Device struct {
+	Device  string   `json:"device"`
+	Layout  string   `json:"layout"`
+	Folders []Folder `json:"folders"`
+	Unknown []string `json:"unknown_folders,omitempty"` // save-like files in folders the catalog does not know
+	Systems []string `json:"systems"`
+}
+
+// Game is a game discovery would register.
+type Game struct {
+	System    string   `json:"system"`
+	Canonical string   `json:"canonical_stem"`
+	Aliases   []string `json:"aliases,omitempty"`
+	Devices   []string `json:"devices"`
+	Existing  string   `json:"existing_game_id,omitempty"` // already registered; only aliases are added
+}
+
+// NeedsSystem is a save in a folder shared by several systems whose game is
+// not registered yet: the user must say which system it belongs to.
+type NeedsSystem struct {
+	Stem    string   `json:"stem"`
+	Systems []string `json:"candidate_systems"`
+	Paths   []string `json:"paths"`
+	core    string
+}
+
+func contains(s []string, v string) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// Report is the discovery result.
+type Report struct {
+	Devices     []Device      `json:"devices"`
+	Games       []Game        `json:"games"`
+	NeedsSystem []NeedsSystem `json:"needs_system"`
+	Applied     bool          `json:"applied"`
+	Subscribed  bool          `json:"subscribed"`
+}
+
+// Options control discovery.
+type Options struct {
+	Apply     bool              // register adapters, games and aliases
+	Subscribe bool              // with Apply: subscribe each device to its detected systems (battery + states)
+	Assume    map[string]string // core id -> system for unregistered games in shared folders (e.g. gambatte=gbc)
+}
+
+var saveExts = map[string]bool{".srm": true, ".sav": true, ".mcr": true, ".dsv": true, ".eep": true, ".fla": true, ".sra": true, ".mpk": true}
+var extraCardRe = regexp.MustCompile(`\.[0-9]\.mcr$`)
+
+// Run detects every device's layout.
+func Run(ctx context.Context, store *db.Store, devicesDir string, opt Options) (*Report, error) {
+	devs, err := db.ListDevices(ctx, store.DB)
+	if err != nil {
+		return nil, err
+	}
+	rep := &Report{Devices: []Device{}, Games: []Game{}, NeedsSystem: []NeedsSystem{}, Applied: opt.Apply, Subscribed: opt.Apply && opt.Subscribe}
+	var proposed []db.Adapter
+	for _, d := range devs {
+		root := engine.ResolveRoot(devicesDir, d)
+		dl, ads := detectDevice(d.ID, root)
+		rep.Devices = append(rep.Devices, dl)
+		proposed = append(proposed, ads...)
+	}
+
+	// Games: group stems across devices by system + catalog.GameKey.
+	type group struct {
+		system  string
+		stems   map[string]int
+		devices map[string]bool
+	}
+	groups := map[string]*group{}
+	needs := map[string]*NeedsSystem{}
+	byDevice := map[string][]db.Adapter{}
+	for _, a := range proposed {
+		byDevice[a.DeviceID] = append(byDevice[a.DeviceID], a)
+	}
+	for _, d := range devs {
+		m := adapter.NewMatcher(byDevice[d.ID])
+		root := engine.ResolveRoot(devicesDir, d)
+		filepath.WalkDir(root, func(p string, de os.DirEntry, err error) error {
+			if err != nil || de.IsDir() {
+				return nil
+			}
+			rel, _ := filepath.Rel(root, p)
+			rel = filepath.ToSlash(rel)
+			all := m.MatchAll(rel)
+			if len(all) == 0 || all[0].ConflictCopy || all[0].Kind == adapter.KindThumb {
+				return nil
+			}
+			stem := all[0].Stem
+			coreID := all[0].Adapter.CoreName
+			var systems []string
+			seen := map[string]bool{}
+			for _, mt := range all {
+				if !seen[mt.Adapter.SystemID] {
+					seen[mt.Adapter.SystemID] = true
+					systems = append(systems, mt.Adapter.SystemID)
+				}
+			}
+			key := catalog.GameKey(stem)
+			if key == "" {
+				return nil
+			}
+			if len(systems) == 1 {
+				k := systems[0] + "\x00" + key
+				g := groups[k]
+				if g == nil {
+					g = &group{system: systems[0], stems: map[string]int{}, devices: map[string]bool{}}
+					groups[k] = g
+				}
+				g.stems[stem]++
+				g.devices[d.ID] = true
+				return nil
+			}
+			nk := strings.Join(systems, ",") + "\x00" + key
+			n := needs[nk]
+			if n == nil {
+				n = &NeedsSystem{Stem: stem, Systems: systems, core: coreID}
+				needs[nk] = n
+			}
+			n.Paths = append(n.Paths, d.ID+":"+rel)
+			return nil
+		})
+	}
+	// A shared-folder save whose game key exists in exactly one candidate
+	// system (from a single-system folder elsewhere, or the registry) is not
+	// ambiguous: it joins that game.
+	registered, err := db.ListGames(ctx, store.DB)
+	if err != nil {
+		return nil, err
+	}
+	regKey := map[string]db.Game{}
+	for _, g := range registered {
+		regKey[g.SystemID+"\x00"+catalog.GameKey(g.CanonicalStem)] = g
+	}
+	for nk, n := range needs {
+		key := nk[strings.IndexByte(nk, 0)+1:]
+		var hit []string
+		for _, s := range n.Systems {
+			if _, ok := groups[s+"\x00"+key]; ok {
+				hit = append(hit, s)
+			} else if _, ok := regKey[s+"\x00"+key]; ok {
+				hit = append(hit, s)
+			}
+		}
+		if len(hit) == 0 {
+			// No evidence anywhere: use an explicit --assume for this core,
+			// else the core's primary system (mGBA -> gba), else ask.
+			if s := opt.Assume[n.core]; s != "" && contains(n.Systems, s) {
+				hit = []string{s}
+			} else if c, ok := catalog.LookupID(n.core); ok && c.Primary != "" {
+				hit = []string{c.Primary}
+			}
+		}
+		if len(hit) == 1 {
+			k := hit[0] + "\x00" + key
+			g := groups[k]
+			if g == nil {
+				g = &group{system: hit[0], stems: map[string]int{}, devices: map[string]bool{}}
+				groups[k] = g
+			}
+			g.stems[n.Stem]++
+			for _, p := range n.Paths {
+				g.devices[p[:strings.IndexByte(p, ':')]] = true
+			}
+			continue
+		}
+		rep.NeedsSystem = append(rep.NeedsSystem, *n)
+	}
+	sort.Slice(rep.NeedsSystem, func(i, j int) bool { return rep.NeedsSystem[i].Stem < rep.NeedsSystem[j].Stem })
+
+	for k, g := range groups {
+		var stems []string
+		for s := range g.stems {
+			stems = append(stems, s)
+		}
+		// Canonical: most common stem, then the one without a ROM extension,
+		// then alphabetical. Deterministic.
+		sort.Slice(stems, func(i, j int) bool {
+			a, b := stems[i], stems[j]
+			if g.stems[a] != g.stems[b] {
+				return g.stems[a] > g.stems[b]
+			}
+			ar, br := catalog.StripROMExt(a) != a, catalog.StripROMExt(b) != b
+			if ar != br {
+				return !ar
+			}
+			return a < b
+		})
+		game := Game{System: g.system, Canonical: catalog.StripROMExt(stems[0])}
+		if ex, ok := regKey[k]; ok {
+			game.Existing = ex.ID
+			game.Canonical = ex.CanonicalStem
+		}
+		for _, s := range stems {
+			if catalog.StripROMExt(s) != game.Canonical {
+				game.Aliases = appendUnique(game.Aliases, catalog.StripROMExt(s))
+			}
+		}
+		for dev := range g.devices {
+			game.Devices = append(game.Devices, dev)
+		}
+		sort.Strings(game.Devices)
+		if game.Existing != "" {
+			// Only report registered games that gain aliases.
+			var missing []string
+			for _, al := range game.Aliases {
+				if _, err := db.ResolveStem(ctx, store.DB, g.system, al); err != nil {
+					missing = append(missing, al)
+				}
+			}
+			if len(missing) == 0 {
+				continue
+			}
+			game.Aliases = missing
+		}
+		rep.Games = append(rep.Games, game)
+	}
+	sort.Slice(rep.Games, func(i, j int) bool {
+		if rep.Games[i].System != rep.Games[j].System {
+			return rep.Games[i].System < rep.Games[j].System
+		}
+		return rep.Games[i].Canonical < rep.Games[j].Canonical
+	})
+
+	if !opt.Apply {
+		return rep, nil
+	}
+	err = store.InTx(ctx, func(tx *sql.Tx) error { return apply(ctx, tx, rep, proposed, opt) })
+	return rep, err
+}
+
+func apply(ctx context.Context, tx db.DBTX, rep *Report, proposed []db.Adapter, opt Options) error {
+	ids := map[string]int64{}
+	for _, a := range proposed {
+		id, err := db.UpsertAdapter(ctx, tx, a)
+		if err != nil {
+			return fmt.Errorf("adapter %s %s/%s: %w", a.DeviceID, a.SystemID, a.CoreName, err)
+		}
+		ids[a.DeviceID+"|"+a.SystemID+"|"+a.CoreName] = id
+	}
+	for i, d := range rep.Devices {
+		for j, f := range d.Folders {
+			for _, s := range f.Systems {
+				if id, ok := ids[d.Device+"|"+s+"|"+f.Core]; ok {
+					rep.Devices[i].Folders[j].Adapters = append(rep.Devices[i].Folders[j].Adapters, id)
+				}
+			}
+		}
+	}
+	for _, g := range rep.Games {
+		gid := g.Existing
+		if gid == "" {
+			var err error
+			if gid, err = engine.NewGameID(ctx, tx, g.System, g.Canonical); err != nil {
+				return err
+			}
+			if err := db.InsertGame(ctx, tx, db.Game{ID: gid, SystemID: g.System, CanonicalStem: g.Canonical}); err != nil {
+				return fmt.Errorf("game %s: %w", g.Canonical, err)
+			}
+		}
+		for _, al := range g.Aliases {
+			if err := db.AddAlias(ctx, tx, g.System, al, gid); err != nil {
+				return err
+			}
+		}
+	}
+	if opt.Subscribe {
+		for _, d := range rep.Devices {
+			for _, s := range d.Systems {
+				if err := db.SetSubscription(ctx, tx, db.Subscription{DeviceID: d.Device, SystemID: s, SyncBattery: true, SyncStates: true, Mode: "include"}); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// detectDevice inspects one device root.
+func detectDevice(deviceID, root string) (Device, []db.Adapter) {
+	dl := Device{Device: deviceID, Folders: []Folder{}, Systems: []string{}}
+	var ads []db.Adapter
+	sysSet := map[string]bool{}
+	for _, l := range layouts {
+		var saveDirs, stateDirs []string
+		if existsExact(root, l.saves) {
+			saveDirs = listDirs(filepath.Join(root, filepath.FromSlash(l.saves)))
+		}
+		if existsExact(root, l.states) {
+			stateDirs = listDirs(filepath.Join(root, filepath.FromSlash(l.states)))
+		}
+		if len(saveDirs) == 0 && len(stateDirs) == 0 {
+			continue
+		}
+		if dl.Layout == "" {
+			dl.Layout = l.name
+		} else {
+			dl.Layout += "+" + l.name
+		}
+		for _, base := range []string{l.saves, l.states} {
+			if n := countFiles(filepath.Join(root, filepath.FromSlash(base)), func(n string) bool {
+				return saveExts[strings.ToLower(path.Ext(n))] || (strings.Contains(n, ".state") && !strings.HasSuffix(strings.ToLower(n), ".png"))
+			}); n > 0 {
+				dl.Unknown = append(dl.Unknown, fmt.Sprintf("%s/ (%d file(s) not in a core folder; system unknown)", base, n))
+			}
+		}
+		names := map[string]bool{}
+		for _, n := range append(saveDirs, stateDirs...) {
+			names[n] = true
+		}
+		var sorted []string
+		for n := range names {
+			sorted = append(sorted, n)
+		}
+		sort.Strings(sorted)
+		for _, dir := range sorted {
+			saveDir := filepath.Join(root, filepath.FromSlash(l.saves), dir)
+			stateDir := filepath.Join(root, filepath.FromSlash(l.states), dir)
+			ext, nsave := dominantExt(saveDir)
+			isState := func(n string) bool {
+				return strings.Contains(n, ".state") && !strings.HasSuffix(strings.ToLower(n), ".png")
+			}
+			nstate := countFiles(stateDir, isState)
+			stateBase := l.states
+			if inSaves := countFiles(saveDir, isState); nstate == 0 && inSaves > 0 {
+				stateBase, nstate = l.saves, inSaves // this frontend keeps states next to its saves
+			}
+			core, ok := catalog.Lookup(dir)
+			if !ok {
+				if nsave > 0 || nstate > 0 {
+					dl.Unknown = append(dl.Unknown, path.Join(l.saves, dir))
+				}
+				continue
+			}
+			if nsave == 0 && nstate == 0 {
+				continue
+			}
+			f := Folder{Path: path.Join(l.saves, dir), Core: core.ID, Systems: core.Systems, Ext: ext, Saves: nsave + nstate}
+			dl.Folders = append(dl.Folders, f)
+			var comps []string
+			if core.Companions != "" {
+				cs, _ := adapter.ParseCompanions(core.Companions)
+				for _, c := range cs {
+					comps = append(comps, c.Name+"="+path.Join(l.saves, dir, c.Template))
+				}
+			}
+			for _, s := range core.Systems {
+				sysSet[s] = true
+				ads = append(ads, db.Adapter{
+					DeviceID:           deviceID,
+					SystemID:           s,
+					CoreName:           core.ID,
+					BatteryTemplate:    path.Join(l.saves, dir, "{stem}{ext}"),
+					StateTemplate:      path.Join(stateBase, dir, "{stem}.state{slot}"),
+					StateThumbTemplate: path.Join(stateBase, dir, "{stem}.state{slot}.png"),
+					BatteryExt:         ext,
+					Companions:         strings.Join(comps, "; "),
+					Priority:           nsave + nstate,
+				})
+			}
+		}
+	}
+	for s := range sysSet {
+		dl.Systems = append(dl.Systems, s)
+	}
+	sort.Strings(dl.Systems)
+	if dl.Layout == "" {
+		dl.Layout = "unknown"
+	}
+	return dl, ads
+}
+
+// existsExact reports whether rel exists under root with exactly this case
+// for every path segment (device layouts are case-sensitive on Linux even
+// when the hub's filesystem is not).
+func existsExact(root, rel string) bool {
+	cur := root
+	for _, seg := range strings.Split(rel, "/") {
+		ents, err := os.ReadDir(cur)
+		if err != nil {
+			return false
+		}
+		found := false
+		for _, e := range ents {
+			if e.IsDir() && e.Name() == seg {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+		cur = filepath.Join(cur, seg)
+	}
+	return true
+}
+
+func listDirs(p string) []string {
+	ents, err := os.ReadDir(p)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range ents {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+func countFiles(dir string, ok func(string) bool) int {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range ents {
+		if !e.IsDir() && ok(e.Name()) && !strings.Contains(e.Name(), ".sync-conflict-") {
+			n++
+		}
+	}
+	return n
+}
+
+// dominantExt returns the most common battery-save extension in dir.
+func dominantExt(dir string) (string, int) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return ".srm", 0
+	}
+	counts := map[string]int{}
+	total := 0
+	for _, e := range ents {
+		n := e.Name()
+		if e.IsDir() || strings.Contains(n, ".sync-conflict-") || extraCardRe.MatchString(strings.ToLower(n)) {
+			continue
+		}
+		ext := strings.ToLower(path.Ext(n))
+		if saveExts[ext] {
+			counts[path.Ext(n)]++
+			total++
+		}
+	}
+	best, bestN := ".srm", 0
+	for e, c := range counts {
+		if c > bestN || (c == bestN && e < best) {
+			best, bestN = e, c
+		}
+	}
+	return best, total
+}
+
+func appendUnique(s []string, v string) []string {
+	for _, x := range s {
+		if x == v {
+			return s
+		}
+	}
+	return append(s, v)
+}
+
+// WriteTable prints a human-readable report.
+func WriteTable(w io.Writer, r *Report) {
+	tw := tabwriter.NewWriter(w, 2, 4, 2, ' ', 0)
+	if r.Applied {
+		fmt.Fprintln(tw, "SaveHub discovery: APPLIED (adapters, games and aliases written to the database; no device files touched)")
+	} else {
+		fmt.Fprintln(tw, "SaveHub discovery: preview only (run with --apply to register)")
+	}
+	for _, d := range r.Devices {
+		fmt.Fprintf(tw, "\nDEVICE %s  layout=%s  systems=%s\nFOLDER\tCORE\tSYSTEMS\tEXT\tFILES\n", d.Device, d.Layout, strings.Join(d.Systems, ","))
+		for _, f := range d.Folders {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\n", f.Path, f.Core, strings.Join(f.Systems, ","), f.Ext, f.Saves)
+		}
+		for _, u := range d.Unknown {
+			fmt.Fprintf(tw, "%s\t(unknown core folder: add it in Setup)\t\t\t\n", u)
+		}
+	}
+	nNew, nAlias := 0, 0
+	for _, g := range r.Games {
+		if g.Existing == "" {
+			nNew++
+		}
+		nAlias += len(g.Aliases)
+	}
+	fmt.Fprintf(tw, "\nGAMES (%d new, %d aliases)\nSYSTEM\tGAME\tALSO NAMED\tDEVICES\n", nNew, nAlias)
+	for _, g := range r.Games {
+		name := g.Canonical
+		if g.Existing != "" {
+			name += " (existing)"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", g.System, name, strings.Join(g.Aliases, " | "), strings.Join(g.Devices, ","))
+	}
+	fmt.Fprintf(tw, "\nNEEDS A SYSTEM (%d): folder serves several systems and the name is not known anywhere else\nNAME\tCANDIDATES\tWHERE\n", len(r.NeedsSystem))
+	for _, n := range r.NeedsSystem {
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", n.Stem, strings.Join(n.Systems, "|"), strings.Join(n.Paths, ", "))
+	}
+	tw.Flush()
+}

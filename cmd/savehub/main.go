@@ -19,6 +19,7 @@ import (
 	"savehub/internal/api"
 	"savehub/internal/config"
 	"savehub/internal/db"
+	"savehub/internal/discover"
 	"savehub/internal/engine"
 	"savehub/internal/scan"
 	"savehub/internal/simulate"
@@ -37,6 +38,10 @@ Commands:
   migrate        Create or migrate the SQLite schema.
   scan-dry-run   Walk DEVICES_DIR read-only and report matches, unknown stems,
                  sync-conflict files and zero-byte files.  [--format json|table]
+  discover       Detect each device's layout (core folders -> systems) and the games on it.
+                 Preview by default; --apply registers adapters, games and aliases;
+                 --subscribe (with --apply) subscribes devices to their detected systems.
+                 Never touches device files.  [--format table|json]
   simulate       Preview everything SaveHub would do (promotions, pushes, conflicts) in a
                  throwaway sandbox clone of the DB and device saves; nothing real is
                  touched. Reports a data-loss check.  [--format table|json] [--keep] [--verbose]
@@ -70,6 +75,8 @@ func main() {
 		err = migrate(log)
 	case "scan-dry-run":
 		err = scanDryRun(args)
+	case "discover":
+		err = discoverCmd(args)
 	case "simulate":
 		err = simulateCmd(args, log)
 	case "add-device":
@@ -226,6 +233,40 @@ func scanDryRun(args []string) error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(rep)
+}
+
+func discoverCmd(args []string) error {
+	fs := flag.NewFlagSet("discover", flag.ExitOnError)
+	apply := fs.Bool("apply", false, "register detected adapters, games and aliases")
+	subscribe := fs.Bool("subscribe", false, "with --apply: subscribe each device to its detected systems")
+	format := fs.String("format", "table", "table or json")
+	assume := map[string]string{}
+	fs.Func("assume", "CORE=SYSTEM: system for unregistered games in a shared core folder, e.g. gambatte=gbc; repeatable", func(v string) error {
+		c, s, ok := strings.Cut(v, "=")
+		if !ok {
+			return fmt.Errorf("want CORE=SYSTEM")
+		}
+		assume[strings.TrimSpace(c)] = strings.TrimSpace(s)
+		return nil
+	})
+	fs.Parse(args)
+	cfg, _ := config.Load(false)
+	store, err := openStore(cfg)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	rep, err := discover.Run(context.Background(), store, cfg.DevicesDir, discover.Options{Apply: *apply, Subscribe: *subscribe, Assume: assume})
+	if err != nil {
+		return err
+	}
+	if *format == "json" {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(rep)
+	}
+	discover.WriteTable(os.Stdout, rep)
+	return nil
 }
 
 func simulateCmd(args []string, log *slog.Logger) error {

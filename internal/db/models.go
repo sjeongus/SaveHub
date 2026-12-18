@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"savehub/internal/catalog"
 	"strings"
 	"time"
 )
@@ -95,6 +96,7 @@ type Adapter struct {
 	BatteryExt         string `json:"battery_ext"`
 	ConverterID        string `json:"converter_id,omitempty"`
 	Companions         string `json:"companions,omitempty"` // "name=template; name=template"
+	Priority           int    `json:"priority"`             // preferred folder for the system on this device (higher wins)
 }
 
 // PartPrefix marks a companion part in a battery SaveKey's CoreName.
@@ -262,6 +264,17 @@ func GameIDExists(ctx context.Context, q DBTX, id string) (bool, error) {
 
 // ResolveStem maps a filename stem to a game via canonical_stem, then game_aliases.
 func ResolveStem(ctx context.Context, q DBTX, systemID, stem string) (Game, error) {
+	g, err := resolveStemExact(ctx, q, systemID, stem)
+	if errors.Is(err, ErrNotFound) {
+		// Some frontends keep the ROM extension in save names ("X.gba.sav").
+		if s := catalog.StripROMExt(stem); s != stem {
+			return resolveStemExact(ctx, q, systemID, s)
+		}
+	}
+	return g, err
+}
+
+func resolveStemExact(ctx context.Context, q DBTX, systemID, stem string) (Game, error) {
 	g, err := scanGame(q.QueryRowContext(ctx, `SELECT `+gameCols+` FROM games WHERE system_id=? AND canonical_stem=?`, systemID, stem))
 	if err == nil {
 		return g, nil
@@ -414,12 +427,12 @@ func UpsertDevice(ctx context.Context, q DBTX, d Device) error {
 	return nil
 }
 
-const adapterCols = `id, device_id, system_id, core_name, core_version, battery_template, state_template, state_thumb_template, battery_ext, converter_id, companions`
+const adapterCols = `id, device_id, system_id, core_name, core_version, battery_template, state_template, state_thumb_template, battery_ext, converter_id, companions, priority`
 
 func scanAdapter(sc interface{ Scan(...any) error }) (Adapter, error) {
 	var a Adapter
 	var cv, st, stt, conv, comp sql.NullString
-	err := sc.Scan(&a.ID, &a.DeviceID, &a.SystemID, &a.CoreName, &cv, &a.BatteryTemplate, &st, &stt, &a.BatteryExt, &conv, &comp)
+	err := sc.Scan(&a.ID, &a.DeviceID, &a.SystemID, &a.CoreName, &cv, &a.BatteryTemplate, &st, &stt, &a.BatteryExt, &conv, &comp, &a.Priority)
 	a.CoreVersion, a.StateTemplate, a.StateThumbTemplate, a.ConverterID, a.Companions = cv.String, st.String, stt.String, conv.String, comp.String
 	return a, err
 }
@@ -457,14 +470,14 @@ func UpsertAdapter(ctx context.Context, q DBTX, a Adapter) (int64, error) {
 	}
 	var id int64
 	err := q.QueryRowContext(ctx, `INSERT INTO device_adapters(device_id, system_id, core_name, core_version, battery_template,
-		state_template, state_thumb_template, battery_ext, converter_id, companions) VALUES(?,?,?,?,?,?,?,?,?,?)
+		state_template, state_thumb_template, battery_ext, converter_id, companions, priority) VALUES(?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(device_id, system_id, core_name) DO UPDATE SET core_version=excluded.core_version,
 		battery_template=excluded.battery_template, state_template=excluded.state_template,
 		state_thumb_template=excluded.state_thumb_template, battery_ext=excluded.battery_ext,
-		converter_id=excluded.converter_id, companions=excluded.companions
+		converter_id=excluded.converter_id, companions=excluded.companions, priority=excluded.priority
 		RETURNING id`,
 		a.DeviceID, a.SystemID, a.CoreName, ns(a.CoreVersion), a.BatteryTemplate,
-		ns(a.StateTemplate), ns(a.StateThumbTemplate), a.BatteryExt, ns(a.ConverterID), ns(a.Companions)).Scan(&id)
+		ns(a.StateTemplate), ns(a.StateThumbTemplate), a.BatteryExt, ns(a.ConverterID), ns(a.Companions), a.Priority).Scan(&id)
 	return id, err
 }
 

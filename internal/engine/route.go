@@ -131,7 +131,15 @@ func (e *Engine) batteryTargets(ctx context.Context, d db.Device, cands []db.Ada
 		}
 	}
 	if len(out) == 0 {
-		return cands[:1]
+		// No folder holds this game yet: use the device's preferred folder for
+		// the system (highest priority, then registration order).
+		best := cands[0]
+		for _, a := range cands[1:] {
+			if a.Priority > best.Priority {
+				best = a
+			}
+		}
+		return []db.Adapter{best}
 	}
 	return out
 }

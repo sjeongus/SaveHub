@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"savehub/internal/adapter"
+	"savehub/internal/catalog"
 	"savehub/internal/db"
+	"savehub/internal/discover"
 	"savehub/internal/engine"
 	"savehub/internal/plugins"
 	"savehub/internal/syncthing"
@@ -56,6 +58,7 @@ func New(e *engine.Engine, st *syncthing.Client, log *slog.Logger, ui fs.FS) htt
 	mux.HandleFunc("GET /api/timeline", s.timeline)
 	mux.HandleFunc("POST /api/rollback", s.rollback)
 	mux.HandleFunc("POST /api/rescan", s.rescan)
+	mux.HandleFunc("POST /api/discover", s.discover)
 	mux.HandleFunc("GET /files/history/{path...}", s.historyFile)
 	mux.HandleFunc("GET /files/covers/{path...}", s.coverFile)
 	mux.Handle("GET /", http.FileServerFS(ui))
@@ -433,12 +436,19 @@ func (s *Server) matrix(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	adapterSystems := map[string]map[string]bool{}
+	adapterCores := map[string]map[string][]string{} // device -> system -> folders used for it
 	used := map[string]bool{}
 	for _, a := range ads {
 		if adapterSystems[a.DeviceID] == nil {
 			adapterSystems[a.DeviceID] = map[string]bool{}
+			adapterCores[a.DeviceID] = map[string][]string{}
 		}
 		adapterSystems[a.DeviceID][a.SystemID] = true
+		name := a.CoreName
+		if c, ok := catalog.LookupID(a.CoreName); ok {
+			name = c.Dir
+		}
+		adapterCores[a.DeviceID][a.SystemID] = append(adapterCores[a.DeviceID][a.SystemID], name)
 		used[a.SystemID] = true
 	}
 	for _, g := range games {
@@ -463,7 +473,7 @@ func (s *Server) matrix(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"devices": devs, "systems": sysOut, "games": gv, "subscriptions": subs,
-		"adapter_systems": adapterSystems, "effective": effective,
+		"adapter_systems": adapterSystems, "adapter_cores": adapterCores, "effective": effective,
 	})
 }
 
@@ -616,6 +626,37 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) discover(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Apply     bool              `json:"apply"`
+		Subscribe bool              `json:"subscribe"`
+		Assume    map[string]string `json:"assume"`
+	}
+	if r.ContentLength > 0 {
+		if err := decode(r, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	if req.Apply && s.e.Config().DryRun {
+		writeErr(w, http.StatusBadRequest, errors.New("DRY_RUN is enabled; discovery can only preview"))
+		return
+	}
+	rep, err := discover.Run(ctxOf(r), s.e.Store(), s.e.Config().DevicesDir, discover.Options{Apply: req.Apply, Subscribe: req.Subscribe, Assume: req.Assume})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if req.Apply {
+		s.reload(r)
+		if req.Subscribe {
+			go s.e.ReconcileAll(context.Background())
+		}
+		s.e.RescanAll(true)
+	}
+	writeJSON(w, http.StatusOK, rep)
 }
 
 func (s *Server) rescan(w http.ResponseWriter, r *http.Request) {
