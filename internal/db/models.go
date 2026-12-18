@@ -709,3 +709,56 @@ func DeleteSyncStatesForGame(ctx context.Context, q DBTX, deviceID, gameID strin
 	_, err := q.ExecContext(ctx, `DELETE FROM device_sync_state WHERE device_id=? AND game_id=?`, deviceID, gameID)
 	return err
 }
+
+// ---------- per-path state ----------
+
+// PathState is what SaveHub last knew to be at one device path.
+type PathState struct {
+	FileSHA256      string
+	CanonicalSHA256 string
+}
+
+// GetPathState returns the known state of a device path (found=false if none).
+func GetPathState(ctx context.Context, q DBTX, deviceID, rel string) (PathState, bool, error) {
+	var p PathState
+	err := q.QueryRowContext(ctx, `SELECT file_sha256, canonical_sha256 FROM device_path_state WHERE device_id=? AND rel_path=?`,
+		deviceID, rel).Scan(&p.FileSHA256, &p.CanonicalSHA256)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, false, nil
+	}
+	return p, err == nil, err
+}
+
+// SetPathState records that rel on deviceID holds fileSHA (canonical sha canon) for key.
+func SetPathState(ctx context.Context, q DBTX, deviceID, rel string, k SaveKey, fileSHA, canon string) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO device_path_state(device_id, rel_path, game_id, save_type, core_name, slot, file_sha256, canonical_sha256, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(device_id, rel_path) DO UPDATE SET game_id=excluded.game_id, save_type=excluded.save_type,
+		core_name=excluded.core_name, slot=excluded.slot, file_sha256=excluded.file_sha256, canonical_sha256=excluded.canonical_sha256,
+		updated_at=excluded.updated_at`, deviceID, rel, k.GameID, k.SaveType, k.CoreName, k.Slot, fileSHA, canon, Now())
+	return err
+}
+
+// DeletePathState forgets a device path.
+func DeletePathState(ctx context.Context, q DBTX, deviceID, rel string) error {
+	_, err := q.ExecContext(ctx, `DELETE FROM device_path_state WHERE device_id=? AND rel_path=?`, deviceID, rel)
+	return err
+}
+
+// PathsForKey lists device paths known to hold key.
+func PathsForKey(ctx context.Context, q DBTX, deviceID string, k SaveKey) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT rel_path FROM device_path_state WHERE device_id=? AND game_id=? AND save_type=? AND core_name=? AND slot=? ORDER BY rel_path`,
+		deviceID, k.GameID, k.SaveType, k.CoreName, k.Slot)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}

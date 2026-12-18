@@ -132,13 +132,14 @@ func (e *Engine) ingestDepth(ctx context.Context, device, rel string, depth int)
 	}
 	fileSHA, sha := vault.HashBytes(data), vault.HashBytes(canonical)
 
-	sync, err := db.GetSyncState(ctx, e.store.DB, device, key)
-	if err != nil && !errors.Is(err, db.ErrNotFound) {
+	ps, psKnown, err := db.GetPathState(ctx, e.store.DB, device, rel)
+	if err != nil {
 		return OutError, err
 	}
 
-	// Loop prevention: this is (still) what we last pushed to / received from this device.
-	if !mt.ConflictCopy && (fileSHA == sync.LastPushedFileSHA256 || sha == sync.LastSyncedSHA256) {
+	// Loop prevention: this path still holds exactly what we last wrote there or
+	// ingested from there.
+	if !mt.ConflictCopy && psKnown && fileSHA == ps.FileSHA256 {
 		if key.SaveType == db.SaveState {
 			e.attachThumbnailIfMissing(ctx, d, mt, game, key, sha)
 		}
@@ -186,7 +187,10 @@ func (e *Engine) ingestDepth(ctx context.Context, device, rel string, depth int)
 		out = OutConflictCopy
 	case len(openConf) > 0:
 		out = OutDiverged // key is paused; every new divergent edit is queued for review
-	case hasActive && sync.LastSyncedSHA256 != active.ActiveSHA256:
+	case hasActive && (!psKnown || ps.CanonicalSHA256 != active.ActiveSHA256):
+		// The path's last known content is not the active revision (it was edited
+		// from an older base), or SaveHub has never seen this path before and it
+		// differs from the active save. Either way: review, never overwrite.
 		out = OutDiverged
 	default:
 		out = OutPromoted
@@ -198,7 +202,7 @@ func (e *Engine) ingestDepth(ctx context.Context, device, rel string, depth int)
 	// The newest copy becomes active; this (older) one then diverges and is
 	// queued for review instead of being pushed over the newer one.
 	if out == OutPromoted && !hasActive && depth < 8 {
-		if nd, nrel, ok := e.newerCandidate(ctx, game, key, device, st.ModTime(), sha); ok {
+		if nd, nrel, ok := e.newerCandidate(ctx, game, key, device, rel, st.ModTime(), sha); ok {
 			if e.cfg.DryRun {
 				// Nothing is applied in a dry run, so following the chain would
 				// just repeat; report the decision instead.
@@ -249,7 +253,7 @@ func (e *Engine) ingestDepth(ctx context.Context, device, rel string, depth int)
 
 	switch out {
 	case OutInSync:
-		err = db.SetSyncState(ctx, e.store.DB, device, key, sha, fileSHA)
+		err = e.markPath(ctx, device, rel, key, fileSHA, sha)
 	case OutSnapshotOnly, OutAlreadyDecided:
 		// nothing beyond the snapshot
 	case OutFailedValidation:
@@ -264,7 +268,7 @@ func (e *Engine) ingestDepth(ctx context.Context, device, rel string, depth int)
 			if err := db.SetActive(ctx, tx, key, sha); err != nil {
 				return err
 			}
-			return db.SetSyncState(ctx, tx, device, key, sha, fileSHA)
+			return e.markPathTx(ctx, tx, device, rel, key, fileSHA, sha)
 		})
 		if err == nil {
 			e.materialize(game, key, rev, canonical)
@@ -276,6 +280,19 @@ func (e *Engine) ingestDepth(ctx context.Context, device, rel string, depth int)
 	}
 	e.remember(device, rel, st)
 	return out, nil
+}
+
+// markPath records that rel on device holds the given revision (per-path and
+// per-device sync state).
+func (e *Engine) markPath(ctx context.Context, device, rel string, key db.SaveKey, fileSHA, canon string) error {
+	return e.markPathTx(ctx, e.store.DB, device, rel, key, fileSHA, canon)
+}
+
+func (e *Engine) markPathTx(ctx context.Context, q db.DBTX, device, rel string, key db.SaveKey, fileSHA, canon string) error {
+	if err := db.SetPathState(ctx, q, device, rel, key, fileSHA, canon); err != nil {
+		return err
+	}
+	return db.SetSyncState(ctx, q, device, key, canon, fileSHA)
 }
 
 // openConflict inserts a conflict row, or (supersede=true) replaces the incoming
@@ -456,10 +473,11 @@ func short(sha string) string {
 	return sha
 }
 
-// newerCandidate looks on every other subscribed device for a copy of key
+// newerCandidate looks on every subscribed device (including other core folders
+// of the same device) for a copy of key
 // (rendered with each known stem of the game) whose content differs from sha
 // and whose mtime is strictly newer than mtime. Returns the newest one.
-func (e *Engine) newerCandidate(ctx context.Context, game db.Game, key db.SaveKey, self string, mtime time.Time, sha string) (string, string, bool) {
+func (e *Engine) newerCandidate(ctx context.Context, game db.Game, key db.SaveKey, self, selfRel string, mtime time.Time, sha string) (string, string, bool) {
 	adapters, err := db.AdaptersForSystem(ctx, e.store.DB, game.SystemID)
 	if err != nil {
 		return "", "", false
@@ -475,9 +493,6 @@ func (e *Engine) newerCandidate(ctx context.Context, game db.Game, key db.SaveKe
 	var bestDev, bestRel string
 	best := mtime
 	for _, a := range adapters {
-		if a.DeviceID == self {
-			continue
-		}
 		d, _, ok := e.device(a.DeviceID)
 		if !ok {
 			continue
@@ -498,7 +513,7 @@ func (e *Engine) newerCandidate(ctx context.Context, game db.Game, key db.SaveKe
 		}
 		for _, stem := range cands {
 			rel, err := adapter.Render(tmpl, a.BatteryExt, a.CoreName, stem, key.Slot)
-			if err != nil {
+			if err != nil || (d.ID == self && rel == selfRel) {
 				continue
 			}
 			abs := filepath.Join(e.DeviceRoot(d), filepath.FromSlash(rel))
@@ -514,7 +529,7 @@ func (e *Engine) newerCandidate(ctx context.Context, game db.Game, key db.SaveKe
 			if err != nil || vault.HashBytes(canon) == sha || validate.Bytes(canon, kindOf(key)) != nil {
 				continue
 			}
-			if sync, err := db.GetSyncState(ctx, e.store.DB, d.ID, key); err == nil && sync.LastSyncedSHA256 == vault.HashBytes(canon) {
+			if ps, ok, _ := db.GetPathState(ctx, e.store.DB, d.ID, rel); ok && ps.CanonicalSHA256 == vault.HashBytes(canon) {
 				continue // already known to the hub
 			}
 			best, bestDev, bestRel = st.ModTime(), d.ID, rel

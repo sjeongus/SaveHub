@@ -81,7 +81,7 @@ func (e *Engine) ResolveConflict(ctx context.Context, id int64, action string) (
 		if c.Reason == db.ReasonSyncthingConflict || targetRel == "" {
 			return nil
 		}
-		return db.SetSyncState(ctx, tx, d.ID, key, incoming.SHA256, e.diskSHA(d, targetRel))
+		return e.markPathTx(ctx, tx, d.ID, targetRel, key, e.diskSHA(d, targetRel), incoming.SHA256)
 	}
 
 	switch action {
@@ -107,7 +107,7 @@ func (e *Engine) ResolveConflict(ctx context.Context, id int64, action string) (
 			}
 			if c.Reason == db.ReasonDiverged {
 				// The device already holds incoming at its normal path.
-				if err := db.SetSyncState(ctx, tx, d.ID, key, incoming.SHA256, e.diskSHA(d, targetRel)); err != nil {
+				if err := e.markPathTx(ctx, tx, d.ID, targetRel, key, e.diskSHA(d, targetRel), incoming.SHA256); err != nil {
 					return err
 				}
 			}
@@ -388,6 +388,7 @@ func (e *Engine) purgeUnsubscribed(ctx context.Context, deviceID string) error {
 				os.Remove(filepath.Join(root, filepath.FromSlash(trel)))
 			}
 		}
+		db.DeletePathState(ctx, e.store.DB, deviceID, v.rel)
 		e.store.DB.ExecContext(ctx, `DELETE FROM device_sync_state WHERE device_id=? AND game_id=? AND save_type=? AND core_name=? AND slot=?`,
 			deviceID, v.key.GameID, v.key.SaveType, v.key.CoreName, v.key.Slot)
 		e.remember(deviceID, v.rel, nil)

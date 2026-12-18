@@ -179,7 +179,8 @@ func TestDivergedOfflineKeepActive(t *testing.T) {
 	// we must look at it from the hub: muos' last_synced is v2-deck, and its
 	// file differs → this is a normal edit based on v2-deck. To model true
 	// divergence, roll muos' sync state back to v1 (it never received v2-deck).
-	must(t, db.SetSyncState(h.ctx, h.e.store.DB, "muos", db.SaveKey{GameID: "gba/pokemon_unbound", SaveType: "battery", Slot: -1}, vault.HashBytes([]byte("v1")), ""))
+	k := db.SaveKey{GameID: "gba/pokemon_unbound", SaveType: "battery", Slot: -1}
+	must(t, db.SetPathState(h.ctx, h.e.store.DB, "muos", muosSave, k, vault.HashBytes([]byte("v1")), vault.HashBytes([]byte("v1"))))
 	h.ingest("muos", muosSave, OutDiverged)
 
 	cs := h.openConflicts()
@@ -502,5 +503,56 @@ func TestAliasStemAndEmptyPlaceholder(t *testing.T) {
 	}
 	if !bytes.Equal(h.read("muos", muosEmpty), []byte("emerald-v2")) {
 		t.Fatal("empty placeholder should be replaced")
+	}
+}
+
+// One device with two cores for the same system holding different saves for
+// one game (e.g. "Beetle PSX" and "Beetle PSX HW" folders) must settle into a
+// single conflict, not ping-pong promotions between the two files. A third
+// core folder without a save for the game receives nothing.
+func TestMultiCoreSameDeviceSettles(t *testing.T) {
+	h := newHarness(t)
+	for _, a := range []db.Adapter{
+		{DeviceID: "deck", SystemID: "gba", CoreName: "gpsp", BatteryTemplate: "saves/gpSP/{stem}{ext}", BatteryExt: ".srm"},
+		{DeviceID: "deck", SystemID: "gba", CoreName: "vba", BatteryTemplate: "saves/VBA/{stem}{ext}", BatteryExt: ".sav"},
+	} {
+		_, err := db.UpsertAdapter(h.ctx, h.e.store.DB, a)
+		must(t, err)
+	}
+	must(t, h.e.Reload(h.ctx))
+	h.write("deck", deckSave, []byte("mgba-copy"))
+	h.write("deck", "saves/gpSP/Pokemon Unbound.srm", []byte("gpsp-copy"))
+	h.age("deck", "saves/gpSP/Pokemon Unbound.srm", time.Hour)
+	h.e.RescanDevice("deck", true)
+	for i := 0; i < 4; i++ {
+		h.e.Drain(h.ctx)
+		h.e.RescanDevice("deck", true)
+	}
+	res := h.e.Drain(h.ctx)
+	for _, r := range res {
+		if r.Outcome == OutPromoted {
+			t.Fatalf("still promoting after settling: %+v", r)
+		}
+	}
+	if !bytes.Equal(h.read("deck", deckSave), []byte("mgba-copy")) || !bytes.Equal(h.read("deck", "saves/gpSP/Pokemon Unbound.srm"), []byte("gpsp-copy")) {
+		t.Fatal("neither copy may be overwritten before review")
+	}
+	if cs := h.openConflicts(); len(cs) != 1 || cs[0].IncomingPath != "saves/gpSP/Pokemon Unbound.srm" {
+		t.Fatalf("want one conflict for the older gpSP copy, got %d: %+v", len(cs), cs)
+	}
+	if h.exists("deck", "saves/VBA/Pokemon Unbound.sav") {
+		t.Fatal("core folder without a save for this game should not get a copy")
+	}
+	// Resolving keep-active brings the gpSP copy in line and it stays settled.
+	_, err := h.e.ResolveConflict(h.ctx, h.openConflicts()[0].ID, ActionKeepActive)
+	must(t, err)
+	if !bytes.Equal(h.read("deck", "saves/gpSP/Pokemon Unbound.srm"), []byte("mgba-copy")) {
+		t.Fatal("keep active should update the other core folder")
+	}
+	h.e.RescanDevice("deck", true)
+	for _, r := range h.e.Drain(h.ctx) {
+		if r.Outcome != OutLoopback && r.Outcome != OutInSync {
+			t.Fatalf("not settled after resolution: %+v", r)
+		}
 	}
 }

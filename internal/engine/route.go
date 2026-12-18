@@ -57,20 +57,78 @@ func (e *Engine) reconcile(ctx context.Context, key db.SaveKey, forceRel string)
 	if err != nil {
 		return err
 	}
+	byDevice := map[string][]db.Adapter{}
+	var order []string
 	for _, a := range adapters {
-		d, _, ok := e.device(a.DeviceID)
+		if _, seen := byDevice[a.DeviceID]; !seen {
+			order = append(order, a.DeviceID)
+		}
+		byDevice[a.DeviceID] = append(byDevice[a.DeviceID], a)
+	}
+	for _, devID := range order {
+		d, _, ok := e.device(devID)
 		if !ok {
 			continue
 		}
 		pol := db.EffectivePolicy(subs, d.ID, game)
-		if !targets(a, key, rev, pol) {
-			continue
+		var cands []db.Adapter
+		for _, a := range byDevice[devID] {
+			if targets(a, key, rev, pol) {
+				cands = append(cands, a)
+			}
 		}
-		if err := e.pushTo(ctx, d, a, game, key, rev, canonical, forceRel); err != nil {
-			e.log.Error("push failed", "device", d.ID, "key", key.String(), "err", err)
+		if key.SaveType == db.SaveBattery {
+			cands = e.batteryTargets(ctx, d, cands, game, key)
+		}
+		for _, a := range cands {
+			if err := e.pushTo(ctx, d, a, game, key, rev, canonical, forceRel); err != nil {
+				e.log.Error("push failed", "device", d.ID, "key", key.String(), "err", err)
+			}
 		}
 	}
 	return nil
+}
+
+// batteryTargets picks which of a device's adapters (cores) receive a battery
+// save: every core folder that already holds a save for this game (or that
+// SaveHub has written before); if none does, only the device's first adapter
+// for the system (its default core). This avoids scattering copies into every
+// core folder of a device with several cores for one system.
+func (e *Engine) batteryTargets(ctx context.Context, d db.Device, cands []db.Adapter, game db.Game, key db.SaveKey) []db.Adapter {
+	if len(cands) <= 1 {
+		return cands
+	}
+	known, _ := db.PathsForKey(ctx, e.store.DB, d.ID, key)
+	knownSet := map[string]bool{}
+	for _, k := range known {
+		knownSet[k] = true
+	}
+	stems, _ := db.StemsForGame(ctx, e.store.DB, game)
+	if ds, _ := db.DeviceStem(ctx, e.store.DB, d.ID, game.ID); ds != "" {
+		stems = append([]string{ds}, stems...)
+	}
+	root := e.DeviceRoot(d)
+	var out []db.Adapter
+	for _, a := range cands {
+		for _, stem := range stems {
+			rel, err := adapter.Render(a.BatteryTemplate, a.BatteryExt, a.CoreName, stem, db.SlotBattery)
+			if err != nil {
+				continue
+			}
+			if knownSet[rel] {
+				out = append(out, a)
+				break
+			}
+			if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err == nil {
+				out = append(out, a)
+				break
+			}
+		}
+	}
+	if len(out) == 0 {
+		return cands[:1]
+	}
+	return out
 }
 
 // targets decides whether adapter a should receive revision rev.
@@ -96,16 +154,17 @@ func targets(a db.Adapter, key db.SaveKey, rev db.Revision, pol db.Policy) bool 
 // unknown bytes, the file is queued for ingestion instead (which will promote
 // it or open a conflict).
 func (e *Engine) pushTo(ctx context.Context, d db.Device, a db.Adapter, game db.Game, key db.SaveKey, rev db.Revision, canonical []byte, forceRel string) error {
-	stem, err := db.DeviceStem(ctx, e.store.DB, d.ID, game.ID)
-	if err != nil {
-		return err
-	}
 	tmpl := a.BatteryTemplate
 	if key.SaveType == db.SaveState {
 		tmpl = a.StateTemplate
 	}
-	if stem == "" {
-		stem = e.discoverStem(ctx, d, a, game, tmpl, key.Slot)
+	// Prefer a stem whose file already exists in this core folder; then the
+	// stem the device last used; then the canonical stem.
+	stem := e.discoverStem(ctx, d, a, game, tmpl, key.Slot)
+	if !e.stemExists(d, a, tmpl, stem, key.Slot) {
+		if ds, err := db.DeviceStem(ctx, e.store.DB, d.ID, game.ID); err == nil && ds != "" {
+			stem = ds
+		}
 	}
 	rel, err := adapter.Render(tmpl, a.BatteryExt, a.CoreName, stem, key.Slot)
 	if err != nil {
@@ -117,22 +176,23 @@ func (e *Engine) pushTo(ctx context.Context, d db.Device, a db.Adapter, game db.
 		return fmt.Errorf("converter %s: %w", a.ConverterID, err)
 	}
 	fileSHA := vault.HashBytes(data)
-	sync, err := db.GetSyncState(ctx, e.store.DB, d.ID, key)
-	if err != nil && !errors.Is(err, db.ErrNotFound) {
+
+	ps, psKnown, err := db.GetPathState(ctx, e.store.DB, d.ID, rel)
+	if err != nil {
 		return err
 	}
-
 	if existing, err := os.ReadFile(abs); err == nil {
 		exSHA := vault.HashBytes(existing)
 		if exSHA == fileSHA {
-			if sync.LastSyncedSHA256 != rev.SHA256 && !e.cfg.DryRun {
-				return db.SetSyncState(ctx, e.store.DB, d.ID, key, rev.SHA256, fileSHA)
+			if (!psKnown || ps.CanonicalSHA256 != rev.SHA256) && !e.cfg.DryRun {
+				return e.markPath(ctx, d.ID, rel, key, fileSHA, rev.SHA256)
 			}
 			return nil
 		}
 		forced := forceRel == cacheKey(d.ID, rel)
-		// An empty file holds no data (emulators often create empty .srm files).
-		known := exSHA == sync.LastPushedFileSHA256 || exSHA == sync.LastSyncedSHA256 || len(existing) == 0
+		// Overwrite only bytes SaveHub knows at this exact path (it wrote or
+		// ingested them, so they are in history). An empty file holds no data.
+		known := (psKnown && exSHA == ps.FileSHA256) || len(existing) == 0
 		if !known && !forced {
 			e.log.Warn("target holds un-ingested content; not overwriting", "device", d.ID, "path", rel)
 			e.q.add(d.ID, rel)
@@ -178,7 +238,7 @@ func (e *Engine) pushTo(ctx context.Context, d db.Device, a db.Adapter, game db.
 			}
 		}
 	}
-	if err := db.SetSyncState(ctx, e.store.DB, d.ID, key, rev.SHA256, fileSHA); err != nil {
+	if err := e.markPath(ctx, d.ID, rel, key, fileSHA, rev.SHA256); err != nil {
 		return err
 	}
 	e.rememberPath(d.ID, rel)
@@ -225,6 +285,15 @@ func (e *Engine) reconcileWhere(ctx context.Context, keep func(db.ActiveSave) bo
 		}
 	}
 	return nil
+}
+
+func (e *Engine) stemExists(d db.Device, a db.Adapter, tmpl, stem string, slot int) bool {
+	rel, err := adapter.Render(tmpl, a.BatteryExt, a.CoreName, stem, slot)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(e.DeviceRoot(d), filepath.FromSlash(rel)))
+	return err == nil
 }
 
 // discoverStem finds which of the game's known stems (canonical + aliases) the
