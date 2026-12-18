@@ -5,7 +5,8 @@ export type DeviceKind = { id: string; label: string; hint: string; os: string; 
 /** First question when adding a device: just the broad family. The exact OS is asked during setup. */
 export const deviceKinds: DeviceKind[] = [
   { id: "android", label: "Android handheld or phone", hint: "AYN Thor or Odin, Retroid, AYANEO Pocket, phones and tablets", os: "android", icon: "handheld" },
-  { id: "handheld", label: "Linux-based handheld", hint: "Anbernic, Miyoo, Steam Deck and other handhelds that don't run Android", os: "", icon: "handheld" },
+  { id: "handheld", label: "Linux-based handheld", hint: "Anbernic, Miyoo and other retro handhelds running custom firmware", os: "", icon: "handheld" },
+  { id: "handheldpc", label: "Handheld PC", hint: "Steam Deck, ROG Ally, Legion Go, MSI Claw", os: "", icon: "console" },
   { id: "pc", label: "Computer", hint: "Windows, Mac or Linux desktop or laptop", os: "", icon: "pc" },
 ];
 
@@ -16,8 +17,12 @@ export const osChoices: Record<string, OSChoice[]> = {
   handheld: [
     { os: "muos", label: "muOS", hint: "Anbernic RG35XX, RG40XX and others" },
     { os: "onion", label: "OnionOS", hint: "Miyoo Mini / Mini Plus" },
-    { os: "steamos", label: "SteamOS", hint: "Steam Deck, including EmuDeck setups" },
     { os: "linux", label: "Something else", hint: "Knulli, ROCKNIX, Batocera and other Linux firmware" },
+  ],
+  handheldpc: [
+    { os: "steamos", label: "SteamOS", hint: "Steam Deck or another handheld on SteamOS, including EmuDeck setups" },
+    { os: "windows", label: "Windows", hint: "ROG Ally, Legion Go, MSI Claw as they ship" },
+    { os: "linux", label: "Other Linux", hint: "Bazzite, ChimeraOS and similar" },
   ],
   pc: [
     { os: "windows", label: "Windows", hint: "" },
@@ -25,7 +30,7 @@ export const osChoices: Record<string, OSChoice[]> = {
     { os: "linux", label: "Linux", hint: "" },
   ],
 };
-osChoices.all = [{ os: "android", label: "Android", hint: "" }, ...osChoices.handheld.slice(0, 3), ...osChoices.pc];
+osChoices.all = [{ os: "android", label: "Android", hint: "" }, ...osChoices.handheld.slice(0, 2), { os: "steamos", label: "SteamOS", hint: "" }, ...osChoices.pc];
 
 const osLabels: Record<string, string> = { android: "Android", muos: "muOS", onion: "OnionOS", steamos: "SteamOS", windows: "Windows", macos: "macOS", linux: "Linux", ios: "iOS" };
 
