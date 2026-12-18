@@ -44,6 +44,7 @@ Commands:
                  [--root] [--subscribe gba,snes] [--states]
   add-adapter    Add a path adapter: --device --system --core [--preset retroarch|retroarch-flat|onion|muos --core-dir]
                  or custom --battery --state --thumb templates; [--ext .srm --core-version --converter]
+                 [--companion rtc=saves/{coredir}/{stem}.rtc ...]  (files that travel with the battery save)
   add-game       Register a game:    --system --stem [--id --cover]
   add-alias      Map a filename stem to a game: --game --alias [--system]
   healthcheck    Exit 0 if GET /api/health on PORT succeeds (for Docker HEALTHCHECK).
@@ -319,6 +320,11 @@ func addAdapter(args []string) error {
 	thumb := fs.String("thumb", "", "state thumbnail template (custom)")
 	coreVersion := fs.String("core-version", "", "pin save states to this core version")
 	converter := fs.String("converter", "", "FormatConverter id")
+	var companions []string
+	fs.Func("companion", "companion file NAME=TEMPLATE, e.g. rtc=saves/{coredir}/{stem}.rtc; repeatable", func(v string) error {
+		companions = append(companions, v)
+		return nil
+	})
 	fs.Parse(args)
 	a := db.Adapter{DeviceID: *dev, SystemID: *sys, CoreName: *core, BatteryExt: *ext, BatteryTemplate: *battery,
 		StateTemplate: *state, StateThumbTemplate: *thumb}
@@ -330,6 +336,11 @@ func addAdapter(args []string) error {
 		a = p
 	}
 	a.CoreVersion, a.ConverterID = *coreVersion, *converter
+	cd := *coreDir
+	if cd == "" {
+		cd = *core
+	}
+	a.Companions = strings.ReplaceAll(strings.Join(companions, "; "), "{coredir}", cd)
 	if err := api.ValidateAdapter(a); err != nil {
 		return err
 	}
@@ -345,6 +356,9 @@ func addAdapter(args []string) error {
 	}
 	fmt.Printf("adapter %d: %s %s/%s\n  battery: %s\n  state:   %s\n  thumb:   %s\n", id, a.DeviceID, a.SystemID, a.CoreName,
 		a.BatteryTemplate, a.StateTemplate, a.StateThumbTemplate)
+	if a.Companions != "" {
+		fmt.Printf("  companions: %s\n", a.Companions)
+	}
 	return nil
 }
 

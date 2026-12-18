@@ -136,6 +136,11 @@ func StatePath(system, gameDir, core string, slot int, sha, ext string) string {
 	return path.Join(system, gameDir, "state", safeSeg(core), strconv.Itoa(slot), sha+ext)
 }
 
+// PartPath is the storage path of a companion file revision (RTC, extra memory card, ...).
+func PartPath(system, gameDir, part, sha, ext string) string {
+	return path.Join(system, gameDir, "parts", safeSeg(part), sha+ext)
+}
+
 // ThumbPath is the storage path of a save-state thumbnail.
 func ThumbPath(system, gameDir, sha string) string {
 	return path.Join(system, gameDir, "thumbs", sha+".png")

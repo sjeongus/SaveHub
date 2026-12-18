@@ -126,7 +126,7 @@ func (e *Engine) ingestDepth(ctx context.Context, device, rel string, depth int)
 		key.Slot = db.SlotBattery
 	}
 
-	canonical, err := e.toCanonical(mt.Adapter, key.SaveType, data)
+	canonical, err := e.toCanonical(mt.Adapter, convType(key), data)
 	if err != nil {
 		return OutError, fmt.Errorf("converter %s: %w", mt.Adapter.ConverterID, err)
 	}
@@ -330,7 +330,12 @@ func (e *Engine) snapshot(ctx context.Context, d db.Device, a db.Adapter, game d
 	}
 	var storage string
 	if key.SaveType == db.SaveBattery {
-		storage = vault.BatteryPath(game.SystemID, gameDir(game.ID), sha, a.BatteryExt)
+		if part := key.PartOf(); part != "" {
+			tmpl, _ := adapter.TemplateFor(a, key)
+			storage = vault.PartPath(game.SystemID, gameDir(game.ID), part, sha, adapter.PartExt(tmpl))
+		} else {
+			storage = vault.BatteryPath(game.SystemID, gameDir(game.ID), sha, a.BatteryExt)
+		}
 	} else {
 		storage = vault.StatePath(game.SystemID, gameDir(game.ID), key.CoreName, key.Slot, sha, ".state")
 	}
@@ -347,7 +352,7 @@ func (e *Engine) snapshot(ctx context.Context, d db.Device, a db.Adapter, game d
 		}
 		meta["raw_sha256"], meta["raw_path"] = fileSHA, rp
 	}
-	if parsed := plugins.ParseAll(canonical, game.SystemID, key.SaveType); len(parsed) > 0 {
+	if parsed := plugins.ParseAll(canonical, game.SystemID, convType(key)); len(parsed) > 0 {
 		meta["parsed"] = parsed
 	}
 	mj, _ := json.Marshal(meta)
@@ -391,6 +396,16 @@ func (e *Engine) attachThumbnailIfMissing(ctx context.Context, d db.Device, mt a
 	}
 	db.SetRevisionThumbnail(ctx, e.store.DB, key, sha, tp)
 	e.rememberPath(d.ID, trel)
+}
+
+// convType is the SaveType passed to converters and parsers: "battery",
+// "state", or "part:<name>" for companion files (converters should pass
+// unknown types through unchanged).
+func convType(k db.SaveKey) string {
+	if p := k.PartOf(); p != "" {
+		return db.PartPrefix + p
+	}
+	return k.SaveType
 }
 
 func (e *Engine) toCanonical(a db.Adapter, saveType string, data []byte) ([]byte, error) {
@@ -452,7 +467,11 @@ func (e *Engine) materialize(game db.Game, key db.SaveKey, rev db.Revision, cano
 	}
 	var rel string
 	if key.SaveType == db.SaveBattery {
-		rel = path.Join(game.SystemID, game.CanonicalStem+path.Ext(rev.StoragePath))
+		name := game.CanonicalStem
+		if part := key.PartOf(); part != "" {
+			name += "." + part
+		}
+		rel = path.Join(game.SystemID, name+path.Ext(rev.StoragePath))
 	} else {
 		slot, _ := adapter.Render("{slot}", "", "", "x", key.Slot)
 		rel = path.Join(game.SystemID, "states", key.CoreName, game.CanonicalStem+".state"+slot)
@@ -498,12 +517,14 @@ func (e *Engine) newerCandidate(ctx context.Context, game db.Game, key db.SaveKe
 			continue
 		}
 		pol := db.EffectivePolicy(subs, d.ID, game)
-		tmpl := a.BatteryTemplate
+		tmpl, ok := adapter.TemplateFor(a, key)
+		if !ok {
+			continue
+		}
 		if key.SaveType == db.SaveState {
-			if !pol.States || a.CoreName != key.CoreName || a.StateTemplate == "" {
+			if !pol.States || a.CoreName != key.CoreName {
 				continue
 			}
-			tmpl = a.StateTemplate
 		} else if !pol.Battery {
 			continue
 		}
@@ -525,7 +546,7 @@ func (e *Engine) newerCandidate(ctx context.Context, game db.Game, key db.SaveKe
 			if err != nil {
 				continue
 			}
-			canon, err := e.toCanonical(a, key.SaveType, data)
+			canon, err := e.toCanonical(a, convType(key), data)
 			if err != nil || vault.HashBytes(canon) == sha || validate.Bytes(canon, kindOf(key)) != nil {
 				continue
 			}

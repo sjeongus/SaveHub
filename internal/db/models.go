@@ -94,6 +94,18 @@ type Adapter struct {
 	StateThumbTemplate string `json:"state_thumb_template,omitempty"`
 	BatteryExt         string `json:"battery_ext"`
 	ConverterID        string `json:"converter_id,omitempty"`
+	Companions         string `json:"companions,omitempty"` // "name=template; name=template"
+}
+
+// PartPrefix marks a companion part in a battery SaveKey's CoreName.
+const PartPrefix = "part:"
+
+// PartOf returns the companion part name of a key ("" for the main save).
+func (k SaveKey) PartOf() string {
+	if k.SaveType == SaveBattery && strings.HasPrefix(k.CoreName, PartPrefix) {
+		return strings.TrimPrefix(k.CoreName, PartPrefix)
+	}
+	return ""
 }
 
 type Subscription struct {
@@ -402,13 +414,13 @@ func UpsertDevice(ctx context.Context, q DBTX, d Device) error {
 	return nil
 }
 
-const adapterCols = `id, device_id, system_id, core_name, core_version, battery_template, state_template, state_thumb_template, battery_ext, converter_id`
+const adapterCols = `id, device_id, system_id, core_name, core_version, battery_template, state_template, state_thumb_template, battery_ext, converter_id, companions`
 
 func scanAdapter(sc interface{ Scan(...any) error }) (Adapter, error) {
 	var a Adapter
-	var cv, st, stt, conv sql.NullString
-	err := sc.Scan(&a.ID, &a.DeviceID, &a.SystemID, &a.CoreName, &cv, &a.BatteryTemplate, &st, &stt, &a.BatteryExt, &conv)
-	a.CoreVersion, a.StateTemplate, a.StateThumbTemplate, a.ConverterID = cv.String, st.String, stt.String, conv.String
+	var cv, st, stt, conv, comp sql.NullString
+	err := sc.Scan(&a.ID, &a.DeviceID, &a.SystemID, &a.CoreName, &cv, &a.BatteryTemplate, &st, &stt, &a.BatteryExt, &conv, &comp)
+	a.CoreVersion, a.StateTemplate, a.StateThumbTemplate, a.ConverterID, a.Companions = cv.String, st.String, stt.String, conv.String, comp.String
 	return a, err
 }
 
@@ -445,14 +457,14 @@ func UpsertAdapter(ctx context.Context, q DBTX, a Adapter) (int64, error) {
 	}
 	var id int64
 	err := q.QueryRowContext(ctx, `INSERT INTO device_adapters(device_id, system_id, core_name, core_version, battery_template,
-		state_template, state_thumb_template, battery_ext, converter_id) VALUES(?,?,?,?,?,?,?,?,?)
+		state_template, state_thumb_template, battery_ext, converter_id, companions) VALUES(?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(device_id, system_id, core_name) DO UPDATE SET core_version=excluded.core_version,
 		battery_template=excluded.battery_template, state_template=excluded.state_template,
 		state_thumb_template=excluded.state_thumb_template, battery_ext=excluded.battery_ext,
-		converter_id=excluded.converter_id
+		converter_id=excluded.converter_id, companions=excluded.companions
 		RETURNING id`,
 		a.DeviceID, a.SystemID, a.CoreName, ns(a.CoreVersion), a.BatteryTemplate,
-		ns(a.StateTemplate), ns(a.StateThumbTemplate), a.BatteryExt, ns(a.ConverterID)).Scan(&id)
+		ns(a.StateTemplate), ns(a.StateThumbTemplate), a.BatteryExt, ns(a.ConverterID), ns(a.Companions)).Scan(&id)
 	return id, err
 }
 

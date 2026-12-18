@@ -146,3 +146,46 @@ func TestCompileErrors(t *testing.T) {
 		t.Fatal("two slot placeholders must fail")
 	}
 }
+
+func TestCompanions(t *testing.T) {
+	gb := db.Adapter{SystemID: "gbc", CoreName: "gambatte", BatteryExt: ".srm", BatteryTemplate: "saves/Gambatte/{stem}{ext}",
+		Companions: "rtc=saves/Gambatte/{stem}.rtc"}
+	psx := db.Adapter{SystemID: "ps1", CoreName: "mednafen_psx_hw", BatteryExt: ".mcr",
+		BatteryTemplate: "saves/Beetle PSX HW/{stem}{ext}", Companions: "mcr1=saves/Beetle PSX HW/{stem}.1.mcr; mcr2=saves/Beetle PSX HW/{stem}.2.mcr"}
+	psp := db.Adapter{SystemID: "psp", CoreName: "ppsspp", BatteryExt: ".BIN", BatteryTemplate: "saves/PPSSPP-Ext/{stem}/DATA{ext}",
+		Companions: "sfo=saves/PPSSPP-Ext/{stem}/PARAM.SFO; icon=saves/PPSSPP-Ext/{stem}/ICON0.PNG"}
+	m := NewMatcher([]db.Adapter{gb, psx, psp})
+	if len(m.Errors) > 0 {
+		t.Fatal(m.Errors)
+	}
+	cases := []struct{ rel, stem, part string }{
+		{"saves/Gambatte/Pokemon Crystal Clear.srm", "Pokemon Crystal Clear", ""},
+		{"saves/Gambatte/Pokemon Crystal Clear.rtc", "Pokemon Crystal Clear", "rtc"},
+		{"saves/Beetle PSX HW/Xenogears (USA) (Disc 1).mcr", "Xenogears (USA) (Disc 1)", ""},
+		{"saves/Beetle PSX HW/Xenogears (USA) (Disc 1).1.mcr", "Xenogears (USA) (Disc 1)", "mcr1"},
+		{"saves/PPSSPP-Ext/ULUS10025SAVE000/DATA.BIN", "ULUS10025SAVE000", ""},
+		{"saves/PPSSPP-Ext/ULUS10025SAVE000/PARAM.SFO", "ULUS10025SAVE000", "sfo"},
+		{"saves/Gambatte/Pokemon Crystal Clear.sync-conflict-20261201-101500-ABCDEF1.rtc", "Pokemon Crystal Clear", "rtc"},
+	}
+	for _, c := range cases {
+		got, ok := m.Match(c.rel)
+		if !ok || got.Stem != c.stem || got.Part != c.part || got.Kind != KindBattery {
+			t.Errorf("%s: got %+v ok=%v, want stem=%q part=%q", c.rel, got, ok, c.stem, c.part)
+		}
+		if c.part != "" && got.CoreName() != db.PartPrefix+c.part {
+			t.Errorf("%s: core name %q", c.rel, got.CoreName())
+		}
+	}
+	k := db.SaveKey{SaveType: db.SaveBattery, CoreName: "part:mcr2", Slot: -1}
+	if tmpl, ok := TemplateFor(psx, k); !ok || tmpl != "saves/Beetle PSX HW/{stem}.2.mcr" {
+		t.Fatalf("TemplateFor = %q %v", tmpl, ok)
+	}
+	if _, ok := TemplateFor(gb, k); ok {
+		t.Fatal("adapter without that part must not provide a template")
+	}
+	for _, bad := range []string{"rtc", "RTC=x/{stem}", "a=x/{stem}; a=y/{stem}"} {
+		if _, err := ParseCompanions(bad); err == nil {
+			t.Errorf("ParseCompanions(%q) should fail", bad)
+		}
+	}
+}

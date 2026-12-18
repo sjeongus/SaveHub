@@ -161,7 +161,11 @@ func Run(ctx context.Context, store *db.Store, devicesDir string, st *syncthing.
 				return nil
 			}
 			mt := all[0]
-			mf := MatchedFile{Device: d.ID, Path: rel, Kind: mt.Kind, System: mt.Adapter.SystemID, Core: mt.Adapter.CoreName,
+			kind := mt.Kind
+			if mt.Part != "" {
+				kind = "companion:" + mt.Part
+			}
+			mf := MatchedFile{Device: d.ID, Path: rel, Kind: kind, System: mt.Adapter.SystemID, Core: mt.Adapter.CoreName,
 				Stem: mt.Stem, Slot: mt.Slot, Size: info.Size()}
 			if len(all) > 1 {
 				mf.Ambiguous = len(all)

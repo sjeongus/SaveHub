@@ -228,7 +228,7 @@ func (s *Server) upsertAdapter(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		p.CoreVersion, p.ConverterID = a.CoreVersion, a.ConverterID
+		p.CoreVersion, p.ConverterID, p.Companions = a.CoreVersion, a.ConverterID, expandCoreDir(a.Companions, req.CoreDir, a.CoreName)
 		a = p
 	}
 	if err := ValidateAdapter(a); err != nil {
@@ -243,6 +243,14 @@ func (s *Server) upsertAdapter(w http.ResponseWriter, r *http.Request) {
 	a.ID = id
 	s.reload(r)
 	writeJSON(w, http.StatusOK, a)
+}
+
+// expandCoreDir substitutes {coredir} in companion templates (as presets do).
+func expandCoreDir(s, coreDir, core string) string {
+	if coreDir == "" {
+		coreDir = core
+	}
+	return strings.ReplaceAll(s, "{coredir}", coreDir)
 }
 
 // ValidateAdapter compiles templates and checks the converter id.
@@ -265,6 +273,15 @@ func ValidateAdapter(a db.Adapter) error {
 	}
 	if _, err := plugins.Converter(a.ConverterID); err != nil {
 		return err
+	}
+	comps, err := adapter.ParseCompanions(a.Companions)
+	if err != nil {
+		return err
+	}
+	for _, c := range comps {
+		if _, err := adapter.Compile(c.Template, a.BatteryExt, a.CoreName); err != nil {
+			return fmt.Errorf("companion %s: %w", c.Name, err)
+		}
 	}
 	return nil
 }

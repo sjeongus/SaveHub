@@ -16,7 +16,7 @@ import (
 // ConvertRequest describes one conversion.
 type ConvertRequest struct {
 	SystemID string
-	SaveType string // "battery" | "state"
+	SaveType string // "battery" | "state" | "part:<name>" (companion file; pass through if unknown)
 	Core     string // the device adapter's core
 	Ext      string // the device adapter's battery_ext
 }

@@ -605,3 +605,54 @@ func TestSplitSavesAndStatesFolders(t *testing.T) {
 		t.Fatalf("expected refusal for a path outside folders, got %v %q", ok, why)
 	}
 }
+
+// Companion files (here a Gambatte RTC file) travel with the battery save as
+// independent parts: pushed alongside it, updated on their own, and only to
+// adapters that define that companion.
+func TestCompanionFiles(t *testing.T) {
+	h := newHarness(t)
+	for _, a := range []db.Adapter{
+		{DeviceID: "deck", SystemID: "gbc", CoreName: "gambatte", BatteryExt: ".srm", BatteryTemplate: "saves/Gambatte/{stem}{ext}", Companions: "rtc=saves/Gambatte/{stem}.rtc"},
+		{DeviceID: "miyoo", SystemID: "gbc", CoreName: "gambatte", BatteryExt: ".srm", BatteryTemplate: "Saves/CurrentProfile/saves/Gambatte/{stem}{ext}", Companions: "rtc=Saves/CurrentProfile/saves/Gambatte/{stem}.rtc"},
+		{DeviceID: "muos", SystemID: "gbc", CoreName: "gearboy", BatteryExt: ".srm", BatteryTemplate: "MUOS/save/file/Gearboy/{stem}{ext}"},
+	} {
+		_, err := db.UpsertAdapter(h.ctx, h.e.store.DB, a)
+		must(t, err)
+		must(t, db.SetSubscription(h.ctx, h.e.store.DB, db.Subscription{DeviceID: a.DeviceID, SystemID: "gbc", SyncBattery: true, Mode: "include"}))
+	}
+	must(t, h.e.Reload(h.ctx))
+	srm, rtc := "saves/Gambatte/Pokemon Crystal Clear.srm", "saves/Gambatte/Pokemon Crystal Clear.rtc"
+	h.write("deck", srm, []byte("crystal-sram"))
+	h.write("deck", rtc, []byte("rtc-1"))
+	h.ingest("deck", srm, OutPromoted)
+	h.ingest("deck", rtc, OutPromoted)
+
+	if !bytes.Equal(h.read("miyoo", "Saves/CurrentProfile/saves/Gambatte/Pokemon Crystal Clear.rtc"), []byte("rtc-1")) {
+		t.Fatal("companion not pushed with the save")
+	}
+	if !bytes.Equal(h.read("muos", "MUOS/save/file/Gearboy/Pokemon Crystal Clear.srm"), []byte("crystal-sram")) {
+		t.Fatal("main save should reach the core without the companion")
+	}
+	if h.exists("muos", "MUOS/save/file/Gearboy/Pokemon Crystal Clear.rtc") {
+		t.Fatal("companion pushed to an adapter that does not define it")
+	}
+	// The RTC changes on its own (the clock ticks); only it is re-synced.
+	h.write("deck", rtc, []byte("rtc-2"))
+	h.ingest("deck", rtc, OutPromoted)
+	if !bytes.Equal(h.read("miyoo", "Saves/CurrentProfile/saves/Gambatte/Pokemon Crystal Clear.rtc"), []byte("rtc-2")) {
+		t.Fatal("updated companion not pushed")
+	}
+	// Both parts are versioned separately in history.
+	revs, err := db.RevisionsForGame(h.ctx, h.e.store.DB, "gbc/pokemon_crystal_clear")
+	must(t, err)
+	parts := map[string]int{}
+	for _, r := range revs {
+		parts[r.CoreName]++
+		if r.CoreName == "part:rtc" && !strings.Contains(r.StoragePath, "/parts/rtc/") {
+			t.Fatalf("companion stored at %s", r.StoragePath)
+		}
+	}
+	if parts[""] != 1 || parts["part:rtc"] != 2 {
+		t.Fatalf("revisions per part: %v", parts)
+	}
+}

@@ -112,7 +112,11 @@ func (e *Engine) batteryTargets(ctx context.Context, d db.Device, cands []db.Ada
 	var out []db.Adapter
 	for _, a := range cands {
 		for _, stem := range stems {
-			rel, err := adapter.Render(a.BatteryTemplate, a.BatteryExt, a.CoreName, stem, db.SlotBattery)
+			tmpl, ok := adapter.TemplateFor(a, key)
+			if !ok {
+				break
+			}
+			rel, err := adapter.Render(tmpl, a.BatteryExt, a.CoreName, stem, db.SlotBattery)
 			if err != nil {
 				continue
 			}
@@ -135,7 +139,11 @@ func (e *Engine) batteryTargets(ctx context.Context, d db.Device, cands []db.Ada
 // targets decides whether adapter a should receive revision rev.
 func targets(a db.Adapter, key db.SaveKey, rev db.Revision, pol db.Policy) bool {
 	if key.SaveType == db.SaveBattery {
-		return pol.Battery
+		if !pol.Battery {
+			return false
+		}
+		_, ok := adapter.TemplateFor(a, key) // companions only go where the adapter defines that part
+		return ok
 	}
 	if !pol.States || a.StateTemplate == "" {
 		return false
@@ -155,9 +163,9 @@ func targets(a db.Adapter, key db.SaveKey, rev db.Revision, pol db.Policy) bool 
 // unknown bytes, the file is queued for ingestion instead (which will promote
 // it or open a conflict).
 func (e *Engine) pushTo(ctx context.Context, d db.Device, a db.Adapter, game db.Game, key db.SaveKey, rev db.Revision, canonical []byte, forceRel string) error {
-	tmpl := a.BatteryTemplate
-	if key.SaveType == db.SaveState {
-		tmpl = a.StateTemplate
+	tmpl, ok := adapter.TemplateFor(a, key)
+	if !ok {
+		return nil
 	}
 	// Prefer a stem whose file already exists in this core folder; then the
 	// stem the device last used; then the canonical stem.
@@ -172,7 +180,7 @@ func (e *Engine) pushTo(ctx context.Context, d db.Device, a db.Adapter, game db.
 		return err
 	}
 	abs := filepath.Join(e.DeviceRoot(d), filepath.FromSlash(rel))
-	data, err := e.fromCanonical(a, key.SaveType, canonical)
+	data, err := e.fromCanonical(a, convType(key), canonical)
 	if err != nil {
 		return fmt.Errorf("converter %s: %w", a.ConverterID, err)
 	}
@@ -201,7 +209,7 @@ func (e *Engine) pushTo(ctx context.Context, d db.Device, a db.Adapter, game db.
 		}
 		if forced && !e.cfg.DryRun {
 			// Zero data loss: snapshot what is there before replacing it.
-			canon, err := e.toCanonical(a, key.SaveType, existing)
+			canon, err := e.toCanonical(a, convType(key), existing)
 			if err != nil {
 				return err
 			}

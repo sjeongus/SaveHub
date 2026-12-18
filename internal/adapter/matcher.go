@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"fmt"
 	"path"
 	"regexp"
 	"strings"
@@ -21,6 +22,7 @@ type Match struct {
 	Kind         string // battery | state | thumb
 	Stem         string
 	Slot         int
+	Part         string // companion part name ("" for the main battery save / states)
 	ConflictCopy bool   // path is a Syncthing *.sync-conflict-* copy
 	OriginalRel  string // for conflict copies: the path the conflict shadows; else the path itself
 }
@@ -37,6 +39,9 @@ func (m Match) SaveType() string {
 // the adapter core for states (states are never portable across cores).
 func (m Match) CoreName() string {
 	if m.Kind == KindBattery {
+		if m.Part != "" {
+			return db.PartPrefix + m.Part
+		}
 		return ""
 	}
 	return m.Adapter.CoreName
@@ -50,6 +55,12 @@ func (m Match) StateRel() (string, error) {
 type compiled struct {
 	a                     db.Adapter
 	battery, state, thumb *Template
+	parts                 []compiledPart
+}
+
+type compiledPart struct {
+	name string
+	t    *Template
 }
 
 // Matcher maps paths for one device.
@@ -79,6 +90,18 @@ func NewMatcher(adapters []db.Adapter) *Matcher {
 				m.Errors = append(m.Errors, err)
 				c.thumb = nil
 			}
+		}
+		comps, err := ParseCompanions(a.Companions)
+		if err != nil {
+			m.Errors = append(m.Errors, err)
+		}
+		for _, cp := range comps {
+			t, err := Compile(cp.Template, a.BatteryExt, a.CoreName)
+			if err != nil {
+				m.Errors = append(m.Errors, fmt.Errorf("companion %s: %w", cp.Name, err))
+				continue
+			}
+			c.parts = append(c.parts, compiledPart{cp.Name, t})
 		}
 		m.adapters = append(m.adapters, c)
 	}
@@ -137,9 +160,23 @@ func (m *Matcher) MatchAll(rel string) []Match {
 			out = append(out, Match{Adapter: c.a, Kind: kind, Stem: f.Stem, Slot: f.Slot, ConflictCopy: isConflict, OriginalRel: orig})
 			return true
 		}
-		if try(c.thumb, KindThumb) || try(c.state, KindState) || try(c.battery, KindBattery) {
+		if try(c.thumb, KindThumb) || try(c.state, KindState) {
 			continue
 		}
+		// Companions before the main save: "{stem}.1.mcr" must not be read as
+		// a main save with stem "X.1" when battery_ext is ".mcr".
+		matchedPart := false
+		for _, p := range c.parts {
+			if f, ok := p.t.Match(orig); ok {
+				out = append(out, Match{Adapter: c.a, Kind: KindBattery, Part: p.name, Stem: f.Stem, Slot: db.SlotBattery, ConflictCopy: isConflict, OriginalRel: orig})
+				matchedPart = true
+				break
+			}
+		}
+		if matchedPart {
+			continue
+		}
+		try(c.battery, KindBattery)
 	}
 	return out
 }

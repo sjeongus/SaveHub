@@ -7,6 +7,9 @@ const fmtTime = (unix) => (unix ? new Date(unix * 1000).toLocaleString() : "—"
 const fmtSize = (n) => (n == null ? "—" : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KiB` : `${(n / 1048576).toFixed(2)} MiB`);
 const shortSha = (s) => (s ? s.slice(0, 12) : "—");
 const slotLabel = (t, slot) => (t === "battery" ? "battery" : slot === -2 ? "auto slot" : `slot ${slot}`);
+// Companion files are battery saves whose core_name is "part:<name>".
+const saveLabel = (t, core, slot) =>
+  core && core.startsWith("part:") ? `companion file: ${core.slice(5)}` : slotLabel(t, slot) + (core ? ` · ${core}` : "");
 
 async function api(method, path, body) {
   const res = await fetch(path, {
@@ -193,7 +196,7 @@ async function viewConflicts(el, params) {
     const open = c.status === "open";
     html += `<div class="conflict">
       <header><div><b>${esc(c.game.canonical_stem || c.game_id)}</b>
-        <span class="muted">· ${esc(slotLabel(c.save_type, c.slot))}${c.core_name ? " · " + esc(c.core_name) : ""} · from <b>${esc(c.device_name)}</b></span></div>
+        <span class="muted">· ${esc(saveLabel(c.save_type, c.core_name, c.slot))} · from <b>${esc(c.device_name)}</b></span></div>
         <div><span class="reason">${esc(reasonText[c.reason] || c.reason)}</span> <span class="muted">#${c.id} · ${fmtTime(c.created_at)} · ${esc(c.status)}</span></div></header>
       <div class="sides">
         <div class="side"><h4>Active in vault</h4>${previewHTML(c.active, c.game)}${revDetails(c.active)}</div>
@@ -248,7 +251,7 @@ async function viewTimeline(el, params, arg) {
   if (!groups.size) html += `<div class="panel empty">No revisions for this game yet.</div>`;
   for (const [k, revs] of groups) {
     const [type, core, slot] = k.split("|");
-    html += `<h3>${esc(slotLabel(type, Number(slot)))}${core ? ` <span class="muted">· ${esc(core)}</span>` : ""}</h3><div class="timeline-list">`;
+    html += `<h3>${esc(saveLabel(type, core, Number(slot)))}</h3><div class="timeline-list">`;
     for (const r of revs) {
       const isActive = activeSet.has(`${k}|${r.sha256}`);
       const meta = r.metadata || {};
@@ -337,10 +340,10 @@ async function viewSetup(el) {
       <label>Root path<input name="root_path" placeholder="(defaults to DEVICES_DIR/&lt;id&gt;)"></label>
       <button class="primary">Add / update device</button></form></div>`;
 
-  html += `<div class="panel"><h3>Adapters</h3><div class="scroll"><table><thead><tr><th>Device</th><th>System</th><th>Core</th><th>Battery template</th><th>State template</th><th>Ext</th><th>Converter</th><th></th></tr></thead><tbody>`;
+  html += `<div class="panel"><h3>Adapters</h3><div class="scroll"><table><thead><tr><th>Device</th><th>System</th><th>Core</th><th>Battery template</th><th>State template</th><th>Ext</th><th>Companions</th><th>Converter</th><th></th></tr></thead><tbody>`;
   for (const a of adapters)
     html += `<tr><td>${esc(a.device_id)}</td><td>${esc(a.system_id)}</td><td>${esc(a.core_name)}${a.core_version ? " " + esc(a.core_version) : ""}</td>
-      <td class="mono">${esc(a.battery_template)}</td><td class="mono">${esc(a.state_template)}</td><td>${esc(a.battery_ext)}</td><td>${esc(a.converter_id)}</td>
+      <td class="mono">${esc(a.battery_template)}</td><td class="mono">${esc(a.state_template)}</td><td>${esc(a.battery_ext)}</td><td class="mono">${esc(a.companions)}</td><td>${esc(a.converter_id)}</td>
       <td><button class="small danger" data-deladapter="${a.id}">Delete</button></td></tr>`;
   html += `</tbody></table></div>
     <form class="inline" id="fadapter" style="margin-top:12px">
@@ -353,6 +356,7 @@ async function viewSetup(el) {
       <label>Battery template<input name="battery_template" placeholder="saves/{stem}{ext}" size="30"></label>
       <label>State template<input name="state_template" placeholder="states/{stem}.state{slot}" size="30"></label>
       <label>Thumb template<input name="state_thumb_template" placeholder="states/{stem}.state{slot}.png" size="30"></label>
+      <label>Companion files<input name="companions" size="40" placeholder="rtc=saves/{coredir}/{stem}.rtc; mcr1=…/{stem}.1.mcr"></label>
       <label>Core version<input name="core_version" size="8"></label>
       <button class="primary">Add / update adapter</button></form>
     <p class="muted">Placeholders: <code>{stem}</code> <code>{ext}</code> <code>{slot}</code> (RetroArch style: "", 1…9, .auto) <code>{slotn}</code> <code>{core}</code>. Paths are relative to the device folder.</p></div>`;

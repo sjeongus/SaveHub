@@ -215,7 +215,7 @@ func (e *Engine) removeConflictCopy(ctx context.Context, d db.Device, m *adapter
 	if !ok {
 		return
 	}
-	canon, err := e.toCanonical(mt.Adapter, c.SaveType, data)
+	canon, err := e.toCanonical(mt.Adapter, convType(c.SaveKey), data)
 	if err != nil {
 		return
 	}
@@ -362,7 +362,7 @@ func (e *Engine) purgeUnsubscribed(ctx context.Context, deviceID string) error {
 		if err != nil || len(data) == 0 {
 			continue
 		}
-		canon, err := e.toCanonical(v.mt.Adapter, v.key.SaveType, data)
+		canon, err := e.toCanonical(v.mt.Adapter, convType(v.key), data)
 		if err != nil {
 			continue
 		}

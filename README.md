@@ -121,6 +121,32 @@ Built-in presets (`{coredir}` is the on-disk core directory, e.g. `gpSP` or `mGB
 
 Each preset's thumbnail template is its state template with `.png` appended.
 
+**Devices with several Syncthing folders.** A device can share its saves and states as separate Syncthing folders. It keeps one root on the hub (`/devices/<id>`), and each folder maps to a sub-path of that root. On the hub, point the device's `saves` folder at `/devices/<id>/saves` and its `states` folder at `/devices/<id>/states`. The `retroarch` preset's templates then work unchanged:
+
+```sh
+savehub add-device --id rp_nova --folder saves=abcd-1234 --folder states=efgh-5678
+```
+
+SaveHub checks readiness, sends scan hints and routes events per folder. It never writes a path that isn't inside one of the device's registered folders. `--folder <id>` with no sub-path maps one folder to the whole device.
+
+**Companion files.** Some saves come with extra files: Gambatte's real-time clock `.rtc`, Beetle PSX's extra memory cards `*.1.mcr`, or the `PARAM.SFO` and `ICON0.PNG` that sit next to a PSP save's `DATA.BIN`. List them on the adapter as `name=template`:
+
+```sh
+savehub add-adapter --device deck --system gbc --core gambatte --preset retroarch --core-dir Gambatte \
+    --companion 'rtc=saves/{coredir}/{stem}.rtc'
+savehub add-adapter --device deck --system ps1 --core mednafen_psx_hw --preset retroarch --core-dir "Beetle PSX HW" \
+    --companion 'mcr1=saves/{coredir}/{stem}.1.mcr' --companion 'mcr2=saves/{coredir}/{stem}.2.mcr'
+savehub add-adapter --device deck --system psp --core ppsspp --ext .BIN \
+    --battery 'saves/PPSSPP-Ext/{stem}/DATA{ext}' \
+    --companion 'sfo=saves/PPSSPP-Ext/{stem}/PARAM.SFO' --companion 'icon=saves/PPSSPP-Ext/{stem}/ICON0.PNG'
+```
+
+Each companion is its own part of the battery save, keyed as `core_name = part:<name>`:
+
+* It is snapshotted under `history/<system>/<game>/parts/<name>/`.
+* It is promoted and conflict-checked independently, so a ticking RTC never conflicts with the save itself.
+* It is pushed only to adapters that define a companion with the same name.
+
 **Game matching.** A stem resolves to a game through `games.canonical_stem`, then `game_aliases`. Each device's own stem is remembered, so pushes back to that device use its ROM filename. Devices that have never had a save for the game get the canonical stem. `scan-dry-run` lists unknown stems and suggests aliases deterministically, using a normalized-name match that strips region tags in brackets.
 
 ## How a change flows
