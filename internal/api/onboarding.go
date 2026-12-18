@@ -496,6 +496,25 @@ type compatSystem struct {
 	SavesOther []compatApp   `json:"saves_elsewhere"`
 	Notes      []string      `json:"notes"`
 	States     []compatState `json:"states"`
+	Syncing    bool          `json:"syncing"` // this device syncs (some of) the system
+}
+
+// syncingSystems reports which systems a device syncs at all: a system rule
+// that includes something, or at least one picked game.
+func syncingSystems(ctx context.Context, q db.DBTX, deviceID string, gameSys map[string]string) map[string]bool {
+	out := map[string]bool{}
+	subs, _ := db.ListSubscriptions(ctx, q, deviceID)
+	for _, sb := range subs {
+		if sb.Mode != "include" || !(sb.SyncBattery || sb.SyncStates) {
+			continue
+		}
+		if sb.GameID == "" {
+			out[sb.SystemID] = true
+		} else if sys := gameSys[sb.GameID]; sys != "" {
+			out[sys] = true
+		}
+	}
+	return out
 }
 
 // deviceCompat explains, per system, what this device's apps exchange with
@@ -510,6 +529,13 @@ func (s *Server) deviceCompat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	devs, _ := db.ListDevices(ctx, q)
+	gameSys := map[string]string{}
+	if games, err := db.ListGames(ctx, q); err == nil {
+		for _, g := range games {
+			gameSys[g.ID] = g.SystemID
+		}
+	}
+	syncing := syncingSystems(ctx, q, id, gameSys)
 	type other struct {
 		name string
 		ads  []db.Adapter
@@ -519,7 +545,15 @@ func (s *Server) deviceCompat(w http.ResponseWriter, r *http.Request) {
 		if d.ID == id {
 			continue
 		}
-		ads, _ := db.AdaptersForDevice(ctx, q, d.ID)
+		// Only what the other device actually syncs can be exchanged with it.
+		on := syncingSystems(ctx, q, d.ID, gameSys)
+		all, _ := db.AdaptersForDevice(ctx, q, d.ID)
+		var ads []db.Adapter
+		for _, a := range all {
+			if on[a.SystemID] {
+				ads = append(ads, a)
+			}
+		}
 		others = append(others, other{d.DisplayName, ads})
 	}
 	sysName := map[string]string{}
@@ -533,7 +567,7 @@ func (s *Server) deviceCompat(w http.ResponseWriter, r *http.Request) {
 	for _, a := range mine {
 		cs := bySys[a.SystemID]
 		if cs == nil {
-			cs = &compatSystem{ID: a.SystemID, Name: sysName[a.SystemID], SavesHere: []compatApp{}, SavesOther: []compatApp{}, Notes: []string{}, States: []compatState{}}
+			cs = &compatSystem{ID: a.SystemID, Name: sysName[a.SystemID], Syncing: syncing[a.SystemID], SavesHere: []compatApp{}, SavesOther: []compatApp{}, Notes: []string{}, States: []compatState{}}
 			bySys[a.SystemID] = cs
 			order = append(order, a.SystemID)
 		}

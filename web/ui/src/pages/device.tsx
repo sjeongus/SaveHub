@@ -3,8 +3,8 @@ import { Link, useNavigate, useParams } from "react-router";
 import { AnimatePresence, motion } from "motion/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ChevronRight, ArrowRightLeft, FolderSync, Gamepad2, Loader2, RefreshCw, Save, Layers3, Users, ShieldAlert, Clock3, Smartphone, Copy, Check, KeyRound, ChevronDown, Unlink, Folder, Trash2, Wand2 } from "lucide-react";
-import { api, type CleanupItem, type CompanionCode, type DeviceDetail, type SystemCard } from "@/lib/api";
+import { ChevronRight, ArrowRightLeft, FolderSync, Gamepad2, Loader2, RefreshCw, Save, Layers3, Users, Clock3, Smartphone, Copy, Check, KeyRound, ChevronDown, Unlink, Folder, Trash2, Wand2 } from "lucide-react";
+import { api, type CleanupItem, type CompanionCode, type SystemCard } from "@/lib/api";
 import { itemEnter } from "@/lib/motion";
 import { cn, timeAgo } from "@/lib/utils";
 import { Crumbs, PageHeader } from "@/components/layout";
@@ -127,87 +127,6 @@ function SystemCardView({ device, s, index }: { device: string; s: SystemCard; i
         )}
       </div>
     </motion.div>
-  );
-}
-
-function SplitDialog({ d, open, onOpenChange }: { d: DeviceDetail; open: boolean; onOpenChange: (v: boolean) => void }) {
-  const [member, setMember] = useState<string>("");
-  const qc = useQueryClient();
-  const plan = useQuery({ queryKey: ["split-plan", d.device.id, member], queryFn: () => api.split(d.device.id, member, false), enabled: open && !!member });
-  const apply = useMutation({
-    mutationFn: () => api.split(d.device.id, member, true),
-    onSuccess: () => {
-      toast.success("Hub folders created. Accept them on the device to finish.");
-      qc.invalidateQueries();
-      onOpenChange(false);
-    },
-    onError: (e: Error) => toast.error(e.message),
-  });
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <ArrowRightLeft className="size-5 text-primary" /> Move a device to its own folders
-          </DialogTitle>
-          <DialogDescription>
-            The device keeps syncing through the shared folder until it has moved. After that, you choose its systems and games independently.
-          </DialogDescription>
-        </DialogHeader>
-        <div className="flex flex-wrap gap-2">
-          {(d.member_names || []).map((m) => (
-            <Button key={m} variant={member === m ? "default" : "outline"} size="sm" onClick={() => setMember(m)}>
-              <DeviceIcon kind="handheld" /> {m}
-            </Button>
-          ))}
-        </div>
-        {plan.isFetching && <Progress />}
-        {plan.error && <div className="text-sm text-destructive">{(plan.error as Error).message}</div>}
-        {plan.data && (
-          <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="space-y-4 text-sm">
-            <div>
-              <div className="mb-2 font-medium">SaveHub does this on the hub</div>
-              <ul className="space-y-1.5">
-                {plan.data.plan.hub_changes.map((c, i) => (
-                  <li key={i} className="flex gap-2 text-muted-foreground">
-                    <FolderSync className="mt-0.5 size-4 shrink-0 text-primary" /> {c}
-                  </li>
-                ))}
-              </ul>
-            </div>
-            <div>
-              <div className="mb-2 font-medium">You do this once on {plan.data.plan.member_name}</div>
-              <ol className="space-y-1.5">
-                {plan.data.plan.device_steps.map((c, i) => (
-                  <li key={i} className="flex gap-2 text-muted-foreground">
-                    <span className="grid size-5 shrink-0 place-items-center rounded-full bg-accent text-[11px] font-semibold text-accent-foreground">{i + 1}</span> {c}
-                  </li>
-                ))}
-              </ol>
-            </div>
-            {plan.data.plan.warnings.map((w, i) => (
-              <div key={i} className="flex gap-2 rounded-lg bg-warning/10 p-3 text-warning">
-                <ShieldAlert className="size-4 shrink-0" /> {w}
-              </div>
-            ))}
-            <div className="flex gap-2 rounded-lg border border-primary/30 bg-primary/10 p-3 text-xs text-foreground">
-              <Smartphone className="mt-0.5 size-4 shrink-0 text-primary" />
-              <span>
-                On an Android handheld, you can skip the manual Syncthing steps above: pair the <b>SaveHub Companion</b> app after creating hub folders and apply the folder switch in one tap.
-              </span>
-            </div>
-          </motion.div>
-        )}
-        <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button disabled={!plan.data || apply.isPending} onClick={() => apply.mutate()}>
-            {apply.isPending ? <Loader2 className="animate-spin" /> : <ArrowRightLeft />} Create hub folders
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }
 
@@ -572,7 +491,6 @@ function CleanupDialog({ device, open, onOpenChange }: { device: string; open: b
 export function DevicePage() {
   const { id = "" } = useParams();
   const qc = useQueryClient();
-  const [splitOpen, setSplitOpen] = useState(false);
   const [companionOpen, setCompanionOpen] = useState(false);
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const navigate = useNavigate();
@@ -652,7 +570,7 @@ export function DevicePage() {
               </Button>
             )}
             {d.kind === "shared" && (
-              <Button variant="outline" onClick={() => setSplitOpen(true)}>
+              <Button variant="outline" onClick={() => navigate(`/devices/${encodeURIComponent(d.id)}/move`)}>
                 <ArrowRightLeft /> Move a device out
               </Button>
             )}
@@ -705,12 +623,9 @@ export function DevicePage() {
           <AppsEditor device={d.id} />
         </TabsContent>
         <TabsContent value="syncs">
-          <div className="max-w-3xl">
-            <SyncMap device={d.id} />
-          </div>
+          <SyncMap device={d.id} onlySyncing />
         </TabsContent>
       </Tabs>
-      <SplitDialog d={data} open={splitOpen} onOpenChange={setSplitOpen} />
       <CompanionDialog deviceId={d.id} deviceName={d.display_name} open={companionOpen} onOpenChange={setCompanionOpen} />
     </>
   );

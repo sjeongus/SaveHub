@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowRight, ArrowRightLeft, CheckCircle2, ExternalLink, EyeOff, Loader2, Plus, PartyPopper, ShieldCheck, TriangleAlert, Users } from "lucide-react";
+import { ArrowRight, ArrowRightLeft, CheckCircle2, EyeOff, Loader2, Plus, PartyPopper, ShieldCheck, TriangleAlert, Users } from "lucide-react";
 import { api, type OnboardMember } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { PageHeader } from "@/components/layout";
@@ -137,7 +137,7 @@ export function WelcomePage() {
                   </div>
                   <div className="space-y-2">
                     {g.members.map((m) => (
-                      <MemberRow key={m.id} group={g.id} m={m} dryRun={o.dry_run} />
+                      <MemberRow key={m.id} group={g.id} m={m} />
                     ))}
                   </div>
                 </div>
@@ -185,90 +185,25 @@ export function WelcomePage() {
   );
 }
 
-function MemberRow({ group, m, dryRun }: { group: string; m: OnboardMember; dryRun: boolean }) {
-  const qc = useQueryClient();
-  const [show, setShow] = useState(false);
-  const plan = useQuery({ queryKey: ["split-plan", group, m.id], queryFn: () => api.split(group, m.id, false), enabled: show && !m.move });
-  const conn = useQuery({ queryKey: ["connection", m.new_device], queryFn: () => api.connection(m.new_device!), enabled: !!m.new_device && m.move !== "done", refetchInterval: 3000 });
-  const apply = useMutation({
-    mutationFn: () => api.split(group, m.id, true),
-    onSuccess: () => {
-      qc.invalidateQueries();
-      setShow(true);
-    },
-    onError: (e: Error) => toast.error(e.message),
-  });
+function MemberRow({ group, m }: { group: string; m: OnboardMember }) {
   const moving = m.move && m.move !== "done";
   return (
-    <div className={cn("rounded-xl border p-3", m.move === "done" && "border-success/40 bg-success/5")}>
-      <div className="flex flex-wrap items-center gap-3">
-        <DeviceIcon kind="handheld" className="size-5 text-muted-foreground" />
-        <div className="min-w-0 flex-1">
-          <div className="text-sm font-medium">{m.name}</div>
-          <div className="text-xs text-muted-foreground">
-            {m.move === "done" ? "Has its own folders" : moving ? "Moving: finish the steps on the device" : "Still on the shared folder"} · {m.connected ? "online" : "offline"}
-          </div>
+    <div className={cn("flex flex-wrap items-center gap-3 rounded-xl border p-3", m.move === "done" && "border-success/40 bg-success/5")}>
+      <DeviceIcon kind="handheld" className="size-5 text-muted-foreground" />
+      <div className="min-w-0 flex-1">
+        <div className="text-sm font-medium">{m.name}</div>
+        <div className="text-xs text-muted-foreground">
+          {m.move === "done" ? "Has its own folders" : moving ? "Moving: finish the steps on the device" : "Still on the shared folder"} · {m.connected ? "online" : "offline"}
         </div>
-        {m.move === "done" ? (
-          <CheckCircle2 className="size-5 text-success" />
-        ) : moving ? (
-          <Button size="sm" variant="outline" onClick={() => setShow(!show)}>
-            {show ? "Hide steps" : "Show steps"}
-          </Button>
-        ) : (
-          <Button size="sm" onClick={() => setShow(!show)}>
-            <ArrowRightLeft /> Move to its own folders
-          </Button>
-        )}
       </div>
-      {show && !m.move && (
-        <div className="mt-3 space-y-3 border-t pt-3 text-sm">
-          {plan.isLoading && <LiveStatus waiting>Planning…</LiveStatus>}
-          {plan.error && <div className="text-destructive">{(plan.error as Error).message}</div>}
-          {plan.data && (
-            <>
-              <div>
-                SaveHub creates {plan.data.plan.folders.length} new folder{plan.data.plan.folders.length === 1 ? "" : "s"} just for {m.name}. Until {m.name} switches over, it keeps syncing through the shared folder, so nothing is interrupted.
-              </div>
-              {plan.data.plan.warnings.map((w, i) => (
-                <div key={i} className="flex gap-2 rounded-lg bg-warning/10 p-2.5 text-xs text-warning">
-                  <TriangleAlert className="size-4 shrink-0" /> {w}
-                </div>
-              ))}
-              <Button disabled={apply.isPending || dryRun} onClick={() => apply.mutate()}>
-                {apply.isPending ? <Loader2 className="animate-spin" /> : <ArrowRightLeft />} Create {m.name}'s folders
-              </Button>
-            </>
-          )}
-        </div>
-      )}
-      {show && moving && (
-        <div className="mt-3 space-y-3 border-t pt-3 text-sm">
-          <div className="font-medium">On {m.name}, in Syncthing:</div>
-          <ol className="list-decimal space-y-2 pl-5">
-            {(conn.data?.folders ?? []).map((f) => (
-              <li key={f.id} className="space-y-1">
-                <div>
-                  Accept <b>{f.label}</b> and point it at the <b>same folder</b> the shared “{f.sub_path || "saves"}” folder uses on {m.name}.
-                </div>
-                <div className={cn("text-xs", f.state === "accepted" ? "text-success" : "text-muted-foreground")}>
-                  {f.state === "accepted" ? "✓ Accepted and syncing" : f.state === "offline" ? `${m.name} is offline` : "Waiting…"}
-                </div>
-              </li>
-            ))}
-            <li>Then remove the old shared folder from {m.name} (choose Remove; your files stay). SaveHub finishes the rest by itself.</li>
-          </ol>
-          {conn.data?.gui_url && (
-            <Button variant="outline" size="sm" asChild>
-              <a href={conn.data.gui_url} target="_blank" rel="noreferrer">
-                <ExternalLink /> Open {m.name}'s Syncthing
-              </a>
-            </Button>
-          )}
-          <div className="text-xs text-muted-foreground">
-            On Android you can also pair the SaveHub app with {m.name}: it does these steps for you.
-          </div>
-        </div>
+      {m.move === "done" ? (
+        <CheckCircle2 className="size-5 text-success" />
+      ) : (
+        <Button size="sm" variant={moving ? "outline" : "default"} asChild>
+          <Link to={`/devices/${encodeURIComponent(group)}/move?member=${encodeURIComponent(m.id)}`}>
+            {moving ? "Continue" : <><ArrowRightLeft /> Move to its own folders</>}
+          </Link>
+        </Button>
       )}
     </div>
   );

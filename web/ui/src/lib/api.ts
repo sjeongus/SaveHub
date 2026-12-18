@@ -84,6 +84,7 @@ export type CompatSystem = {
   saves_elsewhere: CompatApp[];
   notes: string[];
   states: { app: string; shared_with: string[]; not_with: CompatApp[] }[];
+  syncing: boolean;
 };
 
 export type Peer = { id: string; name: string; connected: boolean; adopted: boolean; ignored: boolean };
