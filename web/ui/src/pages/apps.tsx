@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -15,6 +15,12 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
+const normalizeProfiles = (ps: Profile[]) =>
+  ps.map((p) => {
+    const copy = { ...p };
+    delete copy.id;
+    return copy;
+  });
 const join = (...p: string[]) => p.filter(Boolean).join("/");
 
 function previewPaths(l: LayoutDef | undefined, p: Profile, c: ProfileCore) {
@@ -262,21 +268,36 @@ export function AppsEditor({ device }: { device: string }) {
   const qc = useQueryClient();
   const { data, isLoading } = useQuery({ queryKey: ["apps", device], queryFn: () => api.apps(device) });
   const [draft, setDraft] = useState<Profile[] | null>(null);
+  const syncedBaselineRef = useRef<string | null>(null);
   const baseline = data ? (data.staged_profiles ?? data.profiles) : null;
+  const baselineNorm = baseline ? JSON.stringify(normalizeProfiles(baseline)) : null;
+
   useEffect(() => {
-    if (baseline && draft === null) setDraft(clone(baseline));
-  }, [baseline, draft]);
-  const dirty = !!baseline && !!draft && JSON.stringify(draft) !== JSON.stringify(baseline);
+    setDraft(null);
+    syncedBaselineRef.current = null;
+  }, [device]);
+
+  useEffect(() => {
+    if (!baseline || baselineNorm === null) return;
+    const wasClean = draft === null || JSON.stringify(normalizeProfiles(draft)) === syncedBaselineRef.current;
+    if (wasClean && syncedBaselineRef.current !== baselineNorm) {
+      setDraft(clone(baseline));
+      syncedBaselineRef.current = baselineNorm;
+    }
+  }, [baseline, baselineNorm, draft]);
+
+  const dirty = !!baselineNorm && !!draft && JSON.stringify(normalizeProfiles(draft)) !== baselineNorm;
   const save = useMutation({
     mutationFn: () => api.saveApps(device, { profiles: draft!, stage: true }),
     onSuccess: async () => {
       toast("Apps staged. Press Apply changes to use them.");
+      syncedBaselineRef.current = null;
+      setDraft(null);
       await qc.invalidateQueries({ queryKey: ["apps", device] });
       qc.invalidateQueries({ queryKey: ["device", device] });
       qc.invalidateQueries({ queryKey: ["system", device] });
       qc.invalidateQueries({ queryKey: ["overview"] });
       qc.invalidateQueries({ queryKey: ["pending"] });
-      setDraft(null);
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -420,7 +441,15 @@ export function AppsEditor({ device }: { device: string }) {
             className="fixed inset-x-0 bottom-24 z-40 mx-auto flex w-[min(640px,calc(100%-2rem))] items-center gap-3 rounded-2xl border bg-popover/95 p-3 pl-5 shadow-2xl backdrop-blur"
           >
             <span className="text-sm">Edited this device's apps</span>
-            <Button variant="ghost" size="sm" className="ml-auto" onClick={() => setDraft(clone(baseline!))}>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="ml-auto"
+              onClick={() => {
+                setDraft(clone(baseline!));
+                syncedBaselineRef.current = baselineNorm;
+              }}
+            >
               <Undo2 /> Discard
             </Button>
             <Button size="sm" onClick={() => save.mutate()} disabled={save.isPending}>
