@@ -12,8 +12,9 @@
 #   docker compose -f docker-compose.external.yml up -d
 services:
   savehub:
-    build: .
-    image: savehub:latest
+    # Published by GitHub Actions; `latest` tracks the main branch.
+    image: ghcr.io/sjeongus/savehub:latest
+    # build: .   # uncomment to build locally instead
     container_name: savehub
     restart: unless-stopped
     ports:
@@ -33,3 +34,14 @@ services:
       - ./config:/config
       - ./data:/data
       - ${DEVICES_HOST_DIR:-./devices}:/devices
+
+  # Optional: keep SaveHub on the newest `latest` image automatically.
+  # Enable with: docker compose -f docker-compose.external.yml --profile autoupdate up -d
+  watchtower:
+    image: containrrr/watchtower:latest
+    profiles: [autoupdate]
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: --cleanup --interval 21600 savehub
+

@@ -65,6 +65,7 @@ type Device struct {
 	Folders           []DeviceFolder `json:"folders,omitempty"`
 	Kind              string         `json:"kind"`              // "device" | "shared"
 	Members           []string       `json:"members,omitempty"` // shared group: Syncthing device IDs
+	Icon              string         `json:"icon,omitempty"`    // UI form factor; "" = guessed
 }
 
 // IsShared reports an adopted multi-device folder group.
@@ -321,16 +322,16 @@ func StemsForGame(ctx context.Context, q DBTX, g Game) ([]string, error) {
 
 func scanDevice(sc interface{ Scan(...any) error }) (Device, error) {
 	var d Device
-	var fid, members sql.NullString
-	err := sc.Scan(&d.ID, &d.DisplayName, &fid, &d.RootPath, &d.Kind, &members)
-	d.SyncthingFolderID = fid.String
+	var fid, members, icon sql.NullString
+	err := sc.Scan(&d.ID, &d.DisplayName, &fid, &d.RootPath, &d.Kind, &members, &icon)
+	d.SyncthingFolderID, d.Icon = fid.String, icon.String
 	if members.String != "" {
 		d.Members = strings.Split(members.String, ",")
 	}
 	return d, err
 }
 
-const deviceCols = `id, display_name, syncthing_folder_id, root_path, kind, members`
+const deviceCols = `id, display_name, syncthing_folder_id, root_path, kind, members, icon`
 
 func ListDevices(ctx context.Context, q DBTX) ([]Device, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+deviceCols+` FROM devices ORDER BY id`)
@@ -963,4 +964,75 @@ func ListSplitJobs(ctx context.Context, q DBTX) ([]SplitJob, error) {
 func UpdateSplitJob(ctx context.Context, q DBTX, id int64, status, message string) error {
 	_, err := q.ExecContext(ctx, `UPDATE split_jobs SET status=?, message=?, updated_at=? WHERE id=?`, status, ns(message), Now(), id)
 	return err
+}
+
+// SetDeviceLook updates a device's display name and/or icon.
+func SetDeviceLook(ctx context.Context, q DBTX, id, name, icon string) error {
+	if name != "" {
+		if _, err := q.ExecContext(ctx, `UPDATE devices SET display_name=? WHERE id=?`, name, id); err != nil {
+			return err
+		}
+	}
+	if icon != "" {
+		_, err := q.ExecContext(ctx, `UPDATE devices SET icon=? WHERE id=?`, icon, id)
+		return err
+	}
+	return nil
+}
+
+// RecentRevisions returns the newest revisions across all games.
+func RecentRevisions(ctx context.Context, q DBTX, limit int) ([]Revision, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+revCols+` FROM save_revisions ORDER BY ingested_at DESC, source_mtime DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Revision
+	for rows.Next() {
+		r, err := scanRevision(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// DeviceGameState summarizes what one device holds for one game.
+type DeviceGameState struct {
+	GameID   string `json:"game_id"`
+	SaveType string `json:"save_type"`
+	CoreName string `json:"core_name"`
+	Slot     int    `json:"slot"`
+	SHA256   string `json:"sha256"`
+	SyncedAt int64  `json:"synced_at"`
+	DeviceID string `json:"device_id"`
+}
+
+// SyncStates lists device_sync_state rows (optionally for one device or one game).
+func SyncStates(ctx context.Context, q DBTX, deviceID, gameID string) ([]DeviceGameState, error) {
+	query := `SELECT device_id, game_id, save_type, core_name, slot, COALESCE(last_synced_sha256,''), COALESCE(last_synced_at,0) FROM device_sync_state WHERE 1=1`
+	var args []any
+	if deviceID != "" {
+		query += ` AND device_id=?`
+		args = append(args, deviceID)
+	}
+	if gameID != "" {
+		query += ` AND game_id=?`
+		args = append(args, gameID)
+	}
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DeviceGameState
+	for rows.Next() {
+		var s DeviceGameState
+		if err := rows.Scan(&s.DeviceID, &s.GameID, &s.SaveType, &s.CoreName, &s.Slot, &s.SHA256, &s.SyncedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
 }

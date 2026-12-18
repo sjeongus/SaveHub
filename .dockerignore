@@ -5,3 +5,5 @@ devices
 syncthing-config
 .env
 *.db*
+web/ui/node_modules
+web/dist/app

@@ -8,3 +8,5 @@
 *.db
 *.db-wal
 *.db-shm
+/web/dist/app/
+/web/ui/node_modules/

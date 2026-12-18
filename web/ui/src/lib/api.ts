@@ -1,0 +1,195 @@
+// Typed client for the SaveHub REST API.
+
+export type Policy = { battery: boolean; states: boolean; source: string; prefer_core?: string };
+
+export type DeviceFolder = { syncthing_folder_id: string; sub_path: string };
+export type Device = {
+  id: string;
+  display_name: string;
+  root_path: string;
+  kind: "device" | "shared";
+  members?: string[];
+  folders?: DeviceFolder[];
+  icon?: string;
+};
+
+export type DeviceCard = Device & {
+  icon: string;
+  systems: string[];
+  games: number;
+  last_sync: number;
+  deferred?: string;
+  disabled?: string;
+  member_names?: string[];
+  connected?: boolean;
+};
+
+export type Peer = { id: string; name: string; connected: boolean; adopted: boolean };
+
+export type Overview = {
+  devices: DeviceCard[];
+  peers: Peer[];
+  stats: { games: number; open_conflicts: number; unmatched: number; queue: number };
+  dry_run: boolean;
+};
+
+export type SystemCard = {
+  id: string;
+  display_name: string;
+  apps: string[] | null;
+  policy: Policy;
+  rule_exists: boolean;
+  games: number;
+  games_on_device: number;
+  supported: boolean;
+};
+
+export type DeviceDetail = {
+  device: Device;
+  icon: string;
+  systems: SystemCard[];
+  adapters: { id: number; system_id: string; core: string; app: string; battery_template: string; state_template: string; companions: string }[] | null;
+  member_names: string[] | null;
+  deferred?: string;
+  disabled?: string;
+};
+
+export type Game = { id: string; system_id: string; canonical_stem: string; cover_url?: string; aliases?: string[]; rom_crc32?: string };
+
+export type GameRow = Game & {
+  policy: Policy;
+  override: boolean;
+  on_device: boolean;
+  last_saved: number;
+  revisions: number;
+  has_conflict: boolean;
+  states: number;
+};
+
+export type Revision = {
+  sha256: string;
+  game_id: string;
+  save_type: "battery" | "state";
+  core_name: string;
+  slot: number;
+  byte_size: number;
+  source_device_id?: string;
+  source_mtime: number;
+  ingested_at: number;
+  storage_path: string;
+  thumbnail_path?: string;
+  metadata?: Record<string, unknown>;
+  thumb_url?: string;
+  file_url: string;
+};
+
+export type SaveKey = { game_id: string; save_type: string; core_name: string; slot: number };
+
+export type Slot = {
+  key: SaveKey;
+  label: string;
+  active_sha256: string;
+  revisions: Revision[];
+  holders: { device_id: string; name: string; icon: string; sha256: string; current: boolean; synced_at: number }[] | null;
+};
+
+export type Conflict = SaveKey & {
+  id: number;
+  device_id: string;
+  incoming_sha256: string;
+  expected_sha256: string;
+  reason: string;
+  status: string;
+  created_at: number;
+  resolved_at?: number;
+  incoming_path?: string;
+};
+
+export type ConflictView = Conflict & {
+  game: Game;
+  device_name: string;
+  incoming?: Revision;
+  active?: Revision;
+};
+
+export type GameDetail = { game: Game; slots: Slot[]; conflicts: Conflict[] | null; device_names: Record<string, string> };
+
+export type Activity = { revision: Revision; game: string; system_id: string; label: string; device: string };
+
+export type Health = { status: string; sqlite: string; syncthing: string };
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((data as { error?: string }).error || res.statusText);
+  return data as T;
+}
+
+export const api = {
+  overview: () => call<Overview>("GET", "/api/overview"),
+  health: () => fetch("/api/health").then((r) => r.json() as Promise<Health>),
+  device: (id: string) => call<DeviceDetail>("GET", `/api/devices/${encodeURIComponent(id)}`),
+  patchDevice: (id: string, body: { display_name?: string; icon?: string }) => call("PATCH", `/api/devices/${encodeURIComponent(id)}`, body),
+  systemGames: (dev: string, sys: string) =>
+    call<{ system: { id: string; display_name: string }; games: GameRow[]; apps: { id: string; name: string }[] | null }>(
+      "GET",
+      `/api/devices/${encodeURIComponent(dev)}/systems/${encodeURIComponent(sys)}`,
+    ),
+  game: (id: string) => call<GameDetail>("GET", `/api/game?id=${encodeURIComponent(id)}`),
+  conflicts: (status = "open") => call<ConflictView[]>("GET", `/api/conflicts?status=${status}`),
+  resolve: (id: number, action: string) => call<{ branch_game_id?: string }>("POST", `/api/conflicts/${id}/resolve`, { action }),
+  rollback: (key: SaveKey, sha256: string) => call("POST", "/api/rollback", { ...key, sha256 }),
+  subscribe: (body: {
+    device_id: string;
+    system_id?: string;
+    game_id?: string;
+    sync_battery: boolean;
+    sync_states: boolean;
+    mode: string;
+    prefer_core?: string;
+    delete_files?: boolean;
+  }) => call("PUT", "/api/subscriptions", body),
+  activity: () => call<Activity[]>("GET", "/api/activity"),
+  unmatched: () => call<{ device_id: string; rel_path: string; system_id?: string; stem?: string; reason: string; last_seen: number }[]>("GET", "/api/unmatched"),
+  games: () => call<Game[]>("GET", "/api/games"),
+  createGame: (system_id: string, canonical_stem: string) => call("POST", "/api/games", { system_id, canonical_stem }),
+  alias: (alias_stem: string, game_id: string) => call("POST", "/api/aliases", { alias_stem, game_id }),
+  setCRC: (game_id: string, rom_crc32: string) => call("POST", "/api/games/crc", { game_id, rom_crc32 }),
+  discover: (apply: boolean, subscribe = false) => call<DiscoverReport>("POST", "/api/discover", { apply, subscribe }),
+  adopt: (apply: boolean) => call<AdoptReport>("POST", "/api/adopt", { apply }),
+  split: (group: string, member: string, apply: boolean) => call<{ plan: SplitPlan; applied: boolean }>("POST", "/api/split", { group, member, apply }),
+  splits: () => call<SplitJob[]>("GET", "/api/splits"),
+  rescan: (device_id?: string) => call<{ queued: number | string }>("POST", "/api/rescan", { device_id, force: true }),
+};
+
+export type DiscoverReport = {
+  devices: { device: string; layout: string; systems: string[]; folders: { path: string; core: string; systems: string[]; battery_ext: string; files: number }[]; unknown_folders?: string[] }[];
+  games: { system: string; canonical_stem: string; aliases?: string[]; devices: string[]; existing_game_id?: string }[];
+  needs_system: { stem: string; candidate_systems: string[]; paths: string[] }[];
+  applied: boolean;
+};
+
+export type AdoptReport = {
+  folders: { id: string; label: string; syncthing_path: string; members: string[]; save_files: number; state_files: number; status: string }[];
+  groups: { device_id: string; display_name: string; root: string; folders: DeviceFolder[]; members: string[]; shared: boolean }[];
+  discovery?: DiscoverReport;
+  applied: boolean;
+  notes: string[];
+};
+
+export type SplitPlan = {
+  group: string;
+  member_id: string;
+  member_name: string;
+  new_device_id: string;
+  folders: { old_folder_id: string; old_label: string; new_folder_id: string; new_label: string; sub_path: string; hub_syncthing_path: string }[];
+  hub_changes: string[];
+  device_steps: string[];
+  warnings: string[];
+};
+
+export type SplitJob = { id: number; group_device_id: string; member_syncthing_id: string; new_device_id: string; status: string; message?: string; updated_at: number };

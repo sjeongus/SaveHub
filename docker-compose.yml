@@ -10,8 +10,9 @@
 # For an existing Syncthing install use docker-compose.external.yml instead.
 services:
   savehub:
-    build: .
-    image: savehub:latest
+    # Published by GitHub Actions; `latest` tracks the main branch.
+    image: ghcr.io/sjeongus/savehub:latest
+    # build: .   # uncomment to build locally instead
     container_name: savehub
     restart: unless-stopped
     depends_on:
@@ -54,6 +55,16 @@ services:
       - "21027:21027/udp"  # local discovery
     networks:
       - savehub
+
+  # Optional: keep SaveHub on the newest `latest` image automatically.
+  # Enable with: docker compose --profile autoupdate up -d
+  watchtower:
+    image: containrrr/watchtower:latest
+    profiles: [autoupdate]
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: --cleanup --interval 21600 savehub
 
 networks:
   savehub:

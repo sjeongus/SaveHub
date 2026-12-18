@@ -410,3 +410,10 @@ func (c *Client) ReadinessShared(ctx context.Context, folderID string) (bool, st
 	}
 	return true, ""
 }
+
+// Raw fetches any GET endpoint as raw JSON.
+func (c *Client) Raw(ctx context.Context, path string) (json.RawMessage, error) {
+	var m json.RawMessage
+	err := c.do(ctx, http.MethodGet, path, nil, &m)
+	return m, err
+}

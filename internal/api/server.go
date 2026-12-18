@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -32,11 +31,11 @@ type Server struct {
 	e   *engine.Engine
 	st  *syncthing.Client
 	log *slog.Logger
-	ui  fs.FS
+	ui  http.Handler
 }
 
 // New creates the HTTP handler.
-func New(e *engine.Engine, st *syncthing.Client, log *slog.Logger, ui fs.FS) http.Handler {
+func New(e *engine.Engine, st *syncthing.Client, log *slog.Logger, ui http.Handler) http.Handler {
 	s := &Server{e: e, st: st, log: log, ui: ui}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
@@ -58,6 +57,12 @@ func New(e *engine.Engine, st *syncthing.Client, log *slog.Logger, ui fs.FS) htt
 	mux.HandleFunc("GET /api/conflicts", s.conflicts)
 	mux.HandleFunc("POST /api/conflicts/{id}/resolve", s.resolve)
 	mux.HandleFunc("GET /api/timeline", s.timeline)
+	mux.HandleFunc("GET /api/overview", s.overview)
+	mux.HandleFunc("GET /api/devices/{id}", s.deviceDetail)
+	mux.HandleFunc("PATCH /api/devices/{id}", s.patchDevice)
+	mux.HandleFunc("GET /api/devices/{id}/systems/{sys}", s.deviceSystemGames)
+	mux.HandleFunc("GET /api/game", s.gameDetail)
+	mux.HandleFunc("GET /api/activity", s.activity)
 	mux.HandleFunc("POST /api/rollback", s.rollback)
 	mux.HandleFunc("POST /api/rescan", s.rescan)
 	mux.HandleFunc("POST /api/discover", s.discover)
@@ -66,7 +71,7 @@ func New(e *engine.Engine, st *syncthing.Client, log *slog.Logger, ui fs.FS) htt
 	mux.HandleFunc("GET /api/splits", s.splits)
 	mux.HandleFunc("GET /files/history/{path...}", s.historyFile)
 	mux.HandleFunc("GET /files/covers/{path...}", s.coverFile)
-	mux.Handle("GET /", http.FileServerFS(ui))
+	mux.Handle("GET /", ui)
 	return logRequests(log, mux)
 }
 
@@ -198,6 +203,8 @@ func CheckDeviceRoot(ctx context.Context, q db.DBTX, devicesDir string, d db.Dev
 	}
 	return nil
 }
+
+var errBadIcon = errors.New("icon must be one of pc, handheld, console, dualscreen, phone, group")
 
 // ValidateDeviceID enforces simple, path-safe device ids.
 func ValidateDeviceID(id string) error {

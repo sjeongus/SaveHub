@@ -1,0 +1,503 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"savehub/internal/catalog"
+	"savehub/internal/db"
+)
+
+// GuessIcon picks a form-factor icon from a device's name.
+func GuessIcon(d db.Device) string {
+	if d.Icon != "" {
+		return d.Icon
+	}
+	if d.IsShared() {
+		return "group"
+	}
+	n := strings.ToLower(d.DisplayName + " " + d.ID)
+	has := func(words ...string) bool {
+		for _, w := range words {
+			if strings.Contains(n, w) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case has("thor", "dual", "3ds", " ds", "flip"):
+		return "dualscreen"
+	case has("deck", "miyoo", "rg35", "rg40", "rg5", "rg3", "anbernic", "retroid", "odin", "ayn", "ayaneo", "rog ally", "legion go", "trimui", "powkiddy", "handheld", "vita", "psp", "switch"):
+		return "handheld"
+	case has("phone", "pixel", "galaxy", "iphone", "android"):
+		return "phone"
+	case has("mister", "console", "tv", "shield", "mini pc"):
+		return "console"
+	case has("pc", "desktop", "laptop", "mac", "windows", "linux", "tower"):
+		return "pc"
+	}
+	return "handheld"
+}
+
+type deviceCard struct {
+	db.Device
+	Icon        string   `json:"icon"`
+	Systems     []string `json:"systems"`
+	Games       int      `json:"games"`
+	LastSync    int64    `json:"last_sync"`
+	Deferred    string   `json:"deferred,omitempty"`
+	Disabled    string   `json:"disabled,omitempty"`
+	MemberNames []string `json:"member_names,omitempty"`
+	Connected   *bool    `json:"connected,omitempty"`
+}
+
+type syncthingPeer struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Connected bool   `json:"connected"`
+	Adopted   bool   `json:"adopted"` // member of a registered device/group
+}
+
+// overview powers the home screen.
+func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
+	ctx := ctxOf(r)
+	q := s.e.Store().DB
+	devs, err := db.ListDevices(ctx, q)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	ads, _ := db.ListAdapters(ctx, q)
+	sync, _ := db.SyncStates(ctx, q, "", "")
+	open, _ := db.ListConflicts(ctx, q, db.StatusOpen)
+	um, _ := db.ListUnmatched(ctx, q)
+	games, _ := db.ListGames(ctx, q)
+	deferred, disabled := s.e.Deferred(), s.e.Disabled()
+
+	peers, names := s.peers(ctx)
+	sysByDev := map[string]map[string]bool{}
+	for _, a := range ads {
+		if sysByDev[a.DeviceID] == nil {
+			sysByDev[a.DeviceID] = map[string]bool{}
+		}
+		sysByDev[a.DeviceID][a.SystemID] = true
+	}
+	gamesByDev := map[string]map[string]bool{}
+	last := map[string]int64{}
+	for _, st := range sync {
+		if gamesByDev[st.DeviceID] == nil {
+			gamesByDev[st.DeviceID] = map[string]bool{}
+		}
+		gamesByDev[st.DeviceID][st.GameID] = true
+		if st.SyncedAt > last[st.DeviceID] {
+			last[st.DeviceID] = st.SyncedAt
+		}
+	}
+	adoptedPeers := map[string]bool{}
+	cards := []deviceCard{}
+	for _, d := range devs {
+		c := deviceCard{Device: d, Icon: GuessIcon(d), Games: len(gamesByDev[d.ID]), LastSync: last[d.ID],
+			Deferred: deferred[d.ID], Disabled: disabled[d.ID], Systems: []string{}}
+		for sys := range sysByDev[d.ID] {
+			c.Systems = append(c.Systems, sys)
+		}
+		sort.Strings(c.Systems)
+		for _, m := range d.Members {
+			adoptedPeers[m] = true
+			c.MemberNames = append(c.MemberNames, nameOr(names, m))
+		}
+		// A single-device folder: connected if its only peer is connected.
+		for _, f := range d.Folders {
+			if s.st == nil {
+				break
+			}
+			if cfg, err := s.st.FolderConfig(ctx, f.FolderID); err == nil {
+				for _, fd := range cfg.Devices {
+					adoptedPeers[fd.DeviceID] = true
+					if !d.IsShared() {
+						for _, p := range peers {
+							if p.ID == fd.DeviceID {
+								v := p.Connected
+								c.Connected = &v
+							}
+						}
+					}
+				}
+			}
+		}
+		cards = append(cards, c)
+	}
+	for i := range peers {
+		peers[i].Adopted = adoptedPeers[peers[i].ID]
+	}
+	stats := map[string]any{"games": len(games), "open_conflicts": len(open), "unmatched": len(um), "queue": s.e.QueueLen()}
+	writeJSON(w, http.StatusOK, map[string]any{"devices": cards, "peers": peers, "stats": stats, "dry_run": s.e.Config().DryRun})
+}
+
+func nameOr(names map[string]string, id string) string {
+	if n := names[id]; n != "" {
+		return n
+	}
+	if len(id) > 7 {
+		return id[:7]
+	}
+	return id
+}
+
+// peers lists Syncthing remote devices (best effort, cached briefly).
+func (s *Server) peers(ctx context.Context) ([]syncthingPeer, map[string]string) {
+	names := map[string]string{}
+	out := []syncthingPeer{}
+	if s.st == nil {
+		return out, names
+	}
+	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	devs, err := s.st.Devices(cctx)
+	if err != nil {
+		return out, names
+	}
+	my, _ := s.st.MyID(cctx)
+	conns := map[string]bool{}
+	var c struct {
+		Connections map[string]struct {
+			Connected bool `json:"connected"`
+		} `json:"connections"`
+	}
+	if raw, err := s.st.Raw(cctx, "/rest/system/connections"); err == nil {
+		json.Unmarshal(raw, &c)
+		for id, v := range c.Connections {
+			conns[id] = v.Connected
+		}
+	}
+	for _, d := range devs {
+		names[d.DeviceID] = d.Name
+		if d.DeviceID == my {
+			continue
+		}
+		out = append(out, syncthingPeer{ID: d.DeviceID, Name: d.Name, Connected: conns[d.DeviceID]})
+	}
+	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
+	return out, names
+}
+
+func (s *Server) patchDevice(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DisplayName string `json:"display_name"`
+		Icon        string `json:"icon"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	switch req.Icon {
+	case "", "pc", "handheld", "console", "dualscreen", "phone", "group":
+	default:
+		writeErr(w, http.StatusBadRequest, errBadIcon)
+		return
+	}
+	if err := db.SetDeviceLook(ctxOf(r), s.e.Store().DB, r.PathValue("id"), req.DisplayName, req.Icon); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.reload(r)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type systemCard struct {
+	db.System
+	Apps       []string  `json:"apps"`
+	Policy     db.Policy `json:"policy"`
+	RuleExists bool      `json:"rule_exists"`
+	Games      int       `json:"games"` // registered games of this system
+	OnDevice   int       `json:"games_on_device"`
+	Supported  bool      `json:"supported"` // device has an app for it
+}
+
+// deviceDetail powers the device page: device + its systems.
+func (s *Server) deviceDetail(w http.ResponseWriter, r *http.Request) {
+	ctx := ctxOf(r)
+	q := s.e.Store().DB
+	id := r.PathValue("id")
+	d, err := db.GetDevice(ctx, q, id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	ads, _ := db.AdaptersForDevice(ctx, q, id)
+	subs, _ := db.ListSubscriptions(ctx, q, id)
+	games, _ := db.ListGames(ctx, q)
+	systems, _ := db.ListSystems(ctx, q)
+	sync, _ := db.SyncStates(ctx, q, id, "")
+	onDev := map[string]bool{}
+	for _, st := range sync {
+		onDev[st.GameID] = true
+	}
+	apps := map[string][]string{}
+	for _, a := range ads {
+		apps[a.SystemID] = appendUniq(apps[a.SystemID], appName(a.CoreName))
+	}
+	cards := []systemCard{}
+	for _, sy := range systems {
+		c := systemCard{System: sy, Apps: apps[sy.ID], Supported: len(apps[sy.ID]) > 0}
+		for _, g := range games {
+			if g.SystemID == sy.ID {
+				c.Games++
+				if onDev[g.ID] {
+					c.OnDevice++
+				}
+			}
+		}
+		for _, sb := range subs {
+			if sb.SystemID == sy.ID && sb.GameID == "" {
+				c.RuleExists = true
+				c.Policy = db.Policy{Battery: sb.Mode == "include" && sb.SyncBattery, States: sb.Mode == "include" && sb.SyncStates, PreferCore: sb.PreferCore, Source: "system"}
+			}
+		}
+		if !c.Supported && c.Games == 0 {
+			continue
+		}
+		cards = append(cards, c)
+	}
+	sort.SliceStable(cards, func(i, j int) bool {
+		if cards[i].Supported != cards[j].Supported {
+			return cards[i].Supported
+		}
+		return cards[i].OnDevice > cards[j].OnDevice
+	})
+	var adapterViews []map[string]any
+	for _, a := range ads {
+		adapterViews = append(adapterViews, map[string]any{"id": a.ID, "system_id": a.SystemID, "core": a.CoreName, "app": appName(a.CoreName), "battery_template": a.BatteryTemplate, "state_template": a.StateTemplate, "companions": a.Companions})
+	}
+	_, names := s.peers(ctx)
+	var members []string
+	for _, m := range d.Members {
+		members = append(members, nameOr(names, m))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"device": d, "icon": GuessIcon(d), "systems": cards, "adapters": adapterViews, "member_names": members,
+		"deferred": s.e.Deferred()[id], "disabled": s.e.Disabled()[id],
+	})
+}
+
+func appName(core string) string {
+	if core == "pokedaisy" {
+		return "Pokedaisy"
+	}
+	if c, ok := catalog.LookupID(core); ok && c.Dir != "" {
+		return c.Dir
+	}
+	return core
+}
+
+func appendUniq(s []string, v string) []string {
+	for _, x := range s {
+		if x == v {
+			return s
+		}
+	}
+	return append(s, v)
+}
+
+type gameRow struct {
+	gameView
+	Policy      db.Policy `json:"policy"`
+	Override    bool      `json:"override"`
+	OnDevice    bool      `json:"on_device"`
+	LastSaved   int64     `json:"last_saved"`
+	Revisions   int       `json:"revisions"`
+	HasConflict bool      `json:"has_conflict"`
+	StatesCount int       `json:"states"`
+}
+
+// deviceSystemGames powers the system page for a device.
+func (s *Server) deviceSystemGames(w http.ResponseWriter, r *http.Request) {
+	ctx := ctxOf(r)
+	q := s.e.Store().DB
+	id, sys := r.PathValue("id"), r.PathValue("sys")
+	subs, _ := db.ListSubscriptions(ctx, q, id)
+	games, _ := db.ListGames(ctx, q)
+	sync, _ := db.SyncStates(ctx, q, id, "")
+	open, _ := db.ListConflicts(ctx, q, db.StatusOpen)
+	onDev := map[string]bool{}
+	for _, st := range sync {
+		onDev[st.GameID] = true
+	}
+	conf := map[string]bool{}
+	for _, c := range open {
+		conf[c.GameID] = true
+	}
+	rows := []gameRow{}
+	for _, g := range games {
+		if g.SystemID != sys {
+			continue
+		}
+		row := gameRow{gameView: gameView{Game: g, CoverURL: s.coverURL(g)}, Policy: db.EffectivePolicy(subs, id, g), OnDevice: onDev[g.ID], HasConflict: conf[g.ID]}
+		for _, sb := range subs {
+			if sb.GameID == g.ID {
+				row.Override = true
+			}
+		}
+		if revs, err := db.RevisionsForGame(ctx, q, g.ID); err == nil {
+			row.Revisions = len(revs)
+			for _, rv := range revs {
+				if rv.SourceMtime > row.LastSaved {
+					row.LastSaved = rv.SourceMtime
+				}
+				if rv.SaveType == db.SaveState {
+					row.StatesCount++
+				}
+			}
+		}
+		rows = append(rows, row)
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].OnDevice != rows[j].OnDevice {
+			return rows[i].OnDevice
+		}
+		return rows[i].LastSaved > rows[j].LastSaved
+	})
+	sysName := sys
+	if all, err := db.ListSystems(ctx, q); err == nil {
+		for _, x := range all {
+			if x.ID == sys {
+				sysName = x.DisplayName
+			}
+		}
+	}
+	ads, _ := db.AdaptersForDevice(ctx, q, id)
+	var apps []map[string]string
+	for _, a := range ads {
+		if a.SystemID == sys {
+			apps = append(apps, map[string]string{"id": a.CoreName, "name": appName(a.CoreName)})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"system": map[string]string{"id": sys, "display_name": sysName}, "games": rows, "apps": apps})
+}
+
+// gameDetail powers the game page: every save part and state with history and
+// which device holds what.
+func (s *Server) gameDetail(w http.ResponseWriter, r *http.Request) {
+	ctx := ctxOf(r)
+	q := s.e.Store().DB
+	gid := r.URL.Query().Get("id")
+	g, err := db.GetGame(ctx, q, gid)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	revs, _ := db.RevisionsForGame(ctx, q, gid)
+	active, _ := db.ActiveForGame(ctx, q, gid)
+	sync, _ := db.SyncStates(ctx, q, "", gid)
+	stems, _ := db.StemsForGame(ctx, q, g)
+	devs, _ := db.ListDevices(ctx, q)
+	devName := map[string]string{}
+	devIcon := map[string]string{}
+	for _, d := range devs {
+		devName[d.ID] = d.DisplayName
+		devIcon[d.ID] = GuessIcon(d)
+	}
+	type slotView struct {
+		Key       db.SaveKey       `json:"key"`
+		Label     string           `json:"label"`
+		Active    string           `json:"active_sha256"`
+		Revisions []revView        `json:"revisions"`
+		Holders   []map[string]any `json:"holders"`
+	}
+	slots := map[string]*slotView{}
+	var order []string
+	for _, rv := range revs {
+		k := rv.Key().String()
+		sv := slots[k]
+		if sv == nil {
+			sv = &slotView{Key: rv.Key(), Label: slotLabel(rv.Key())}
+			slots[k] = sv
+			order = append(order, k)
+		}
+		sv.Revisions = append(sv.Revisions, s.revView(rv))
+	}
+	for _, a := range active {
+		if sv := slots[a.SaveKey.String()]; sv != nil {
+			sv.Active = a.ActiveSHA256
+		}
+	}
+	for _, st := range sync {
+		k := db.SaveKey{GameID: st.GameID, SaveType: st.SaveType, CoreName: st.CoreName, Slot: st.Slot}.String()
+		if sv := slots[k]; sv != nil {
+			sv.Holders = append(sv.Holders, map[string]any{"device_id": st.DeviceID, "name": devName[st.DeviceID], "icon": devIcon[st.DeviceID],
+				"sha256": st.SHA256, "current": st.SHA256 == sv.Active, "synced_at": st.SyncedAt})
+		}
+	}
+	out := []slotView{}
+	sort.SliceStable(order, func(i, j int) bool { return slotSort(slots[order[i]].Key) < slotSort(slots[order[j]].Key) })
+	for _, k := range order {
+		out = append(out, *slots[k])
+	}
+	cs, _ := db.ListConflicts(ctx, q, "all")
+	var mine []db.Conflict
+	for _, c := range cs {
+		if c.GameID == gid {
+			mine = append(mine, c)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"game": gameView{Game: g, CoverURL: s.coverURL(g), Aliases: stems[1:]}, "slots": out, "conflicts": mine, "device_names": devName})
+}
+
+func slotLabel(k db.SaveKey) string {
+	if p := k.PartOf(); p != "" {
+		return "Companion: " + p
+	}
+	if k.SaveType == db.SaveBattery {
+		return "Battery save"
+	}
+	app := appName(k.CoreName)
+	switch k.Slot {
+	case db.SlotAuto:
+		return app + " · auto state"
+	default:
+		return app + " · state slot " + itoa(k.Slot)
+	}
+}
+
+func slotSort(k db.SaveKey) string {
+	switch {
+	case k.SaveType == db.SaveBattery && k.PartOf() == "":
+		return "0"
+	case k.SaveType == db.SaveBattery:
+		return "1" + k.CoreName
+	}
+	return "2" + k.CoreName + itoa(k.Slot+1000)
+}
+
+func itoa(i int) string { return strconv.Itoa(i) }
+
+// activity lists recent revisions across all games.
+func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
+	ctx := ctxOf(r)
+	q := s.e.Store().DB
+	revs, _ := db.RecentRevisions(ctx, q, 40)
+	games := map[string]db.Game{}
+	if all, err := db.ListGames(ctx, q); err == nil {
+		for _, g := range all {
+			games[g.ID] = g
+		}
+	}
+	devs, _ := db.ListDevices(ctx, q)
+	names := map[string]string{}
+	for _, d := range devs {
+		names[d.ID] = d.DisplayName
+	}
+	out := []map[string]any{}
+	for _, rv := range revs {
+		g := games[rv.GameID]
+		out = append(out, map[string]any{"revision": s.revView(rv), "game": g.CanonicalStem, "system_id": g.SystemID, "label": slotLabel(rv.Key()),
+			"device": names[rv.SourceDeviceID]})
+	}
+	writeJSON(w, http.StatusOK, out)
+}

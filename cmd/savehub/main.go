@@ -225,7 +225,7 @@ func serve(log *slog.Logger) error {
 		}
 	}()
 
-	srv := &http.Server{Addr: fmt.Sprintf(":%d", cfg.Port), Handler: api.New(eng, st, log, web.FS()), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: fmt.Sprintf(":%d", cfg.Port), Handler: api.New(eng, st, log, web.Handler()), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
