@@ -11,6 +11,7 @@ import (
 
 	"savehub/internal/adapter"
 	"savehub/internal/db"
+	"savehub/internal/formats"
 	"savehub/internal/vault"
 )
 
@@ -80,6 +81,11 @@ func (e *Engine) reconcile(ctx context.Context, key db.SaveKey, forceRel string)
 		}
 		if key.SaveType == db.SaveBattery {
 			cands = e.batteryTargets(ctx, d, cands, game, key, pol.PreferCore)
+		} else if len(cands) > 0 {
+			if ok, why := e.stateLineageFor(ctx, d.ID, key, active); !ok {
+				e.log.Debug("state lineage not sent", "device", d.ID, "key", key.String(), "why", why)
+				continue
+			}
 		}
 		for _, a := range cands {
 			if err := e.pushTo(ctx, d, a, game, key, rev, canonical, forceRel); err != nil {
@@ -177,7 +183,7 @@ func targets(a db.Adapter, key db.SaveKey, rev db.Revision, pol db.Policy) bool 
 		return false
 	}
 	// Save states are only portable to the exact same core (and version when pinned).
-	if a.CoreName != key.CoreName {
+	if a.CoreName != db.CoreBase(key.CoreName) {
 		return false
 	}
 	if a.CoreVersion != "" && a.CoreVersion != rev.CoreVersion {
@@ -213,6 +219,10 @@ func (e *Engine) pushTo(ctx context.Context, d db.Device, a db.Adapter, game db.
 	}
 	abs := filepath.Join(e.DeviceRoot(d), filepath.FromSlash(rel))
 	current, _ := os.ReadFile(abs)
+	if key.SaveType == db.SaveBattery && key.PartOf() == "" && len(current) > 0 &&
+		formats.ValidBatterySize(game.SystemID, len(current)) && !formats.ValidBatterySize(game.SystemID, len(canonical)) {
+		return fmt.Errorf("refusing to write a %d-byte %s battery save over a valid one: not a valid save size for that system", len(canonical), game.SystemID)
+	}
 	data, err := e.fromCanonical(a, convType(key), canonical, current)
 	if err != nil {
 		return fmt.Errorf("converter %s: %w", a.ConverterID, err)
@@ -373,4 +383,71 @@ func (e *Engine) discoverStem(ctx context.Context, d db.Device, a db.Adapter, ga
 		return s
 	}
 	return game.CanonicalStem
+}
+
+// stateLineageFor decides whether a state lineage goes to a device:
+//   - the device's app must be able to read the format: if it has written
+//     states of the same format family, the newest version it wrote is the
+//     newest it is known to read (mGBA reads older versions, not newer);
+//   - when several lineages of the same slot would land on the same file,
+//     only the most recently updated one the device can read is sent.
+func (e *Engine) stateLineageFor(ctx context.Context, device string, key db.SaveKey, active db.ActiveSave) (bool, string) {
+	format := db.CoreFormat(key.CoreName)
+	if format == "" {
+		return true, ""
+	}
+	family, ver, ok := formats.SplitFormat(format)
+	if !ok {
+		return true, ""
+	}
+	readable := func(f string) bool {
+		fam, v, ok := formats.SplitFormat(f)
+		if !ok {
+			return true
+		}
+		max, seen := e.deviceMaxStateVersion(ctx, device, db.CoreBase(key.CoreName), fam)
+		return !seen || v <= max
+	}
+	if !readable(format) {
+		max, _ := e.deviceMaxStateVersion(ctx, device, db.CoreBase(key.CoreName), family)
+		return false, fmt.Sprintf("device writes %s v%d; v%d is newer than it can load", family, max, ver)
+	}
+	all, err := db.ActiveForGame(ctx, e.store.DB, key.GameID)
+	if err != nil {
+		return true, ""
+	}
+	for _, o := range all {
+		if o.SaveType != key.SaveType || o.Slot != key.Slot || o.CoreName == key.CoreName ||
+			db.CoreBase(o.CoreName) != db.CoreBase(key.CoreName) {
+			continue
+		}
+		if o.UpdatedAt > active.UpdatedAt && readable(db.CoreFormat(o.CoreName)) {
+			return false, "a newer lineage (" + o.CoreName + ") owns this slot on the device"
+		}
+	}
+	return true, ""
+}
+
+// deviceMaxStateVersion is the newest version of a state format family the
+// device has itself written for a core.
+func (e *Engine) deviceMaxStateVersion(ctx context.Context, device, core, family string) (int, bool) {
+	rows, err := e.store.DB.QueryContext(ctx, `SELECT DISTINCT core_name FROM save_revisions
+		WHERE source_device_id=? AND save_type='state' AND core_name LIKE ?`, device, core+"@"+family+"-v%")
+	if err != nil {
+		return 0, false
+	}
+	defer rows.Close()
+	max, seen := 0, false
+	for rows.Next() {
+		var c string
+		if rows.Scan(&c) != nil {
+			continue
+		}
+		if fam, v, ok := formats.SplitFormat(db.CoreFormat(c)); ok && fam == family {
+			if !seen || v > max {
+				max, seen = v, true
+			}
+		}
+	}
+	return max, seen
 }

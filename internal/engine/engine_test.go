@@ -851,3 +851,74 @@ func TestPreferCoreCopiesIntoPokedaisyWhenMGBAExists(t *testing.T) {
 		t.Fatalf("unexpected conflicts: %d", n)
 	}
 }
+
+func mgbaState(version byte, tag string) []byte {
+	return append([]byte{version, 0, 0, 0x01}, []byte(tag)...)
+}
+
+// Two devices write different mGBA state formats into the same slot: they get
+// separate vault lineages (no conflict), and the device whose app only writes
+// v7 is never sent the v11 state.
+func TestStateFormatLineagesAreIsolated(t *testing.T) {
+	h := newHarness(t)
+	deckState := "states/mGBA/Pokemon Unbound.state1"
+	muosState := "MUOS/save/state/mGBA/Pokemon Unbound.state1"
+	h.write("muos", muosState, mgbaState(7, "muos-old-core"))
+	h.ingest("muos", muosState, OutPromoted) // v7 lineage, also pushed to the deck (no state there yet)
+	h.write("deck", deckState, mgbaState(11, "deck-new-core"))
+	h.ingest("deck", deckState, OutPromoted) // v11 is its own lineage: promoted, not a conflict
+
+	if n := len(h.openConflicts()); n != 0 {
+		t.Fatalf("incompatible formats must not conflict, got %d", n)
+	}
+	if got := h.read("muos", muosState); !bytes.Equal(got, mgbaState(7, "muos-old-core")) {
+		t.Fatal("v11 state was sent to a device that only writes v7")
+	}
+	for _, core := range []string{"mgba@mgba-gba-v7", "mgba@mgba-gba-v11"} {
+		if _, err := db.GetActive(h.ctx, h.e.store.DB, db.SaveKey{GameID: "gba/pokemon_unbound", SaveType: "state", CoreName: core, Slot: 1}); err != nil {
+			t.Fatalf("lineage %s missing: %v", core, err)
+		}
+	}
+	// Newer progress in the older format flows up: the deck's mGBA (v11) can
+	// load v7, so it receives the muOS device's newest state (the deck's own v11
+	// state stays in history)...
+	h.write("muos", muosState, mgbaState(7, "muos-progress"))
+	h.ingest("muos", muosState, OutPromoted)
+	if got := h.read("deck", deckState); !bytes.Equal(got, mgbaState(7, "muos-progress")) {
+		t.Fatalf("deck should get the newest readable progress, has %q", got)
+	}
+	// ...but never down: new v11 progress on the deck does not reach muOS.
+	h.write("deck", deckState, mgbaState(11, "deck-later"))
+	h.ingest("deck", deckState, OutPromoted)
+	if got := h.read("muos", muosState); !bytes.Equal(got, mgbaState(7, "muos-progress")) {
+		t.Fatal("v11 progress reached a device that can only load v7")
+	}
+	if n := len(h.openConflicts()); n != 0 {
+		t.Fatalf("no conflicts expected, got %d", n)
+	}
+}
+
+func TestBackfillStateLineages(t *testing.T) {
+	h := newHarness(t)
+	k := db.SaveKey{GameID: "gba/pokemon_unbound", SaveType: "state", CoreName: "mgba", Slot: 2}
+	must(t, db.InsertGame(h.ctx, h.e.store.DB, db.Game{ID: k.GameID, SystemID: "gba", CanonicalStem: "Pokemon Unbound"}))
+	data := mgbaState(11, "legacy")
+	sha := vault.HashBytes(data)
+	sp := vault.StatePath("gba", "pokemon_unbound", "mgba", 2, sha, ".state")
+	must(t, h.e.vault.Put(sp, data))
+	_, err := db.InsertRevision(h.ctx, h.e.store.DB, db.Revision{SHA256: sha, GameID: k.GameID, SaveType: "state", CoreName: "mgba", Slot: 2,
+		ByteSize: int64(len(data)), SourceMtime: 1, IngestedAt: 1, StoragePath: sp})
+	must(t, err)
+	must(t, db.SetActive(h.ctx, h.e.store.DB, k, sha))
+	n, err := h.e.BackfillStateLineages(h.ctx)
+	must(t, err)
+	if n != 1 {
+		t.Fatalf("moved %d", n)
+	}
+	if _, err := db.GetActive(h.ctx, h.e.store.DB, db.SaveKey{GameID: k.GameID, SaveType: "state", CoreName: "mgba@mgba-gba-v11", Slot: 2}); err != nil {
+		t.Fatal("active not moved to lineage")
+	}
+	if n, _ := h.e.BackfillStateLineages(h.ctx); n != 0 {
+		t.Fatal("backfill not idempotent")
+	}
+}

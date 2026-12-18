@@ -200,6 +200,9 @@ func serve(log *slog.Logger) error {
 		return fmt.Errorf("watcher: %w", err)
 	}
 	go func() {
+		if _, err := eng.BackfillStateLineages(ctx); err != nil {
+			log.Error("state lineage backfill", "err", err)
+		}
 		if err := eng.ReconcileAll(ctx); err != nil {
 			log.Error("startup reconcile", "err", err)
 		}

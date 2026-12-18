@@ -168,6 +168,10 @@ func (e *Engine) ingestDepth(ctx context.Context, device, rel string, depth int)
 		return OutError, fmt.Errorf("converter %s: %w", mt.Adapter.ConverterID, err)
 	}
 	fileSHA, sha := vault.HashBytes(data), vault.HashBytes(canonical)
+	if key.SaveType == db.SaveState {
+		// Each recognised state format is its own lineage in the vault.
+		key.CoreName = db.WithFormat(key.CoreName, formats.StateFormat(canonical))
+	}
 
 	ps, psKnown, err := db.GetPathState(ctx, e.store.DB, device, rel)
 	if err != nil {
@@ -224,7 +228,8 @@ func (e *Engine) ingestDepth(ctx context.Context, device, rel string, depth int)
 		out = OutConflictCopy
 	case len(openConf) > 0:
 		out = OutDiverged // key is paused; every new divergent edit is queued for review
-	case hasActive && (!psKnown || ps.CanonicalSHA256 != active.ActiveSHA256):
+	case hasActive && (!psKnown || ps.CanonicalSHA256 != active.ActiveSHA256) &&
+		!(psKnown && e.isCurrentInSiblingLineage(ctx, key, ps.CanonicalSHA256)):
 		// The path's last known content is not the active revision (it was edited
 		// from an older base), or SaveHub has never seen this path before and it
 		// differs from the active save. Either way: review, never overwrite.
@@ -640,7 +645,7 @@ func (e *Engine) newerCandidate(ctx context.Context, game db.Game, key db.SaveKe
 			continue
 		}
 		if key.SaveType == db.SaveState {
-			if !pol.States || a.CoreName != key.CoreName {
+			if !pol.States || a.CoreName != db.CoreBase(key.CoreName) {
 				continue
 			}
 		} else if !pol.Battery {
@@ -668,6 +673,9 @@ func (e *Engine) newerCandidate(ctx context.Context, game db.Game, key db.SaveKe
 			if err != nil || vault.HashBytes(canon) == sha || validate.Bytes(canon, kindOf(key)) != nil {
 				continue
 			}
+			if key.SaveType == db.SaveState && db.WithFormat(a.CoreName, formats.StateFormat(canon)) != key.CoreName {
+				continue // a different state format is a different lineage
+			}
 			if ps, ok, _ := db.GetPathState(ctx, e.store.DB, d.ID, rel); ok && ps.CanonicalSHA256 == vault.HashBytes(canon) {
 				continue // already known to the hub
 			}
@@ -687,6 +695,26 @@ func kindOf(k db.SaveKey) validate.Kind {
 func containsStr(xs []string, v string) bool {
 	for _, x := range xs {
 		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// isCurrentInSiblingLineage reports whether sha is the current revision of
+// another format lineage of the same state slot (the device loaded that
+// state and saved in its own format: a normal continuation, not a conflict).
+func (e *Engine) isCurrentInSiblingLineage(ctx context.Context, key db.SaveKey, sha string) bool {
+	if key.SaveType != db.SaveState || sha == "" {
+		return false
+	}
+	all, err := db.ActiveForGame(ctx, e.store.DB, key.GameID)
+	if err != nil {
+		return false
+	}
+	for _, o := range all {
+		if o.SaveType == key.SaveType && o.Slot == key.Slot && o.CoreName != key.CoreName &&
+			db.CoreBase(o.CoreName) == db.CoreBase(key.CoreName) && o.ActiveSHA256 == sha {
 			return true
 		}
 	}

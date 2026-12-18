@@ -1077,3 +1077,31 @@ func SyncStates(ctx context.Context, q DBTX, deviceID, gameID string) ([]DeviceG
 	}
 	return out, rows.Err()
 }
+
+// State lineages: a state key's core is "<core>@<format>" when the state's
+// format was recognised (e.g. "mgba@mgba-gba-v11"), so incompatible state
+// formats of one core never share a vault slot.
+
+// CoreBase returns the emulator core of a key core ("mgba@mgba-gba-v11" -> "mgba").
+func CoreBase(core string) string {
+	if i := strings.IndexByte(core, '@'); i >= 0 {
+		return core[:i]
+	}
+	return core
+}
+
+// CoreFormat returns the format part of a key core ("" when none).
+func CoreFormat(core string) string {
+	if i := strings.IndexByte(core, '@'); i >= 0 {
+		return core[i+1:]
+	}
+	return ""
+}
+
+// WithFormat builds a lineage core from a core and a detected format.
+func WithFormat(core, format string) string {
+	if format == "" {
+		return CoreBase(core)
+	}
+	return CoreBase(core) + "@" + format
+}

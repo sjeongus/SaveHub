@@ -58,6 +58,7 @@ func New(e *engine.Engine, st *syncthing.Client, log *slog.Logger, ui http.Handl
 	mux.HandleFunc("POST /api/conflicts/{id}/resolve", s.resolve)
 	mux.HandleFunc("GET /api/timeline", s.timeline)
 	mux.HandleFunc("GET /api/overview", s.overview)
+	mux.HandleFunc("PUT /api/peers/{id}/ignored", s.setPeerIgnored)
 	mux.HandleFunc("GET /api/devices/{id}", s.deviceDetail)
 	mux.HandleFunc("PATCH /api/devices/{id}", s.patchDevice)
 	mux.HandleFunc("GET /api/devices/{id}/apps", s.deviceApps)

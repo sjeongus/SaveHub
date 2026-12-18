@@ -12,6 +12,7 @@ import (
 	"savehub/internal/catalog"
 	"savehub/internal/companion"
 	"savehub/internal/db"
+	"savehub/internal/formats"
 	"savehub/internal/profiles"
 )
 
@@ -66,6 +67,24 @@ type syncthingPeer struct {
 	Name      string `json:"name"`
 	Connected bool   `json:"connected"`
 	Adopted   bool   `json:"adopted"` // member of a registered device/group
+	Ignored   bool   `json:"ignored"` // user chose never to manage it
+}
+
+// setPeerIgnored adds a Syncthing device to (or removes it from) the ignore list.
+func (s *Server) setPeerIgnored(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Ignored bool   `json:"ignored"`
+		Name    string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := db.SetPeerIgnored(ctxOf(r), s.e.Store().DB, r.PathValue("id"), req.Name, req.Ignored); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ignored": req.Ignored})
 }
 
 // overview powers the home screen.
@@ -96,9 +115,27 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 			sysByDev[d.ID][a.SystemID] = true
 		}
 	}
+	// A game counts for a device only when it is still routed there: the
+	// device has an app for its system and its policy syncs something.
+	gameByID := map[string]db.Game{}
+	for _, g := range games {
+		gameByID[g.ID] = g
+	}
+	subsByDev := map[string][]db.Subscription{}
+	for _, d := range devs {
+		subsByDev[d.ID], _, _ = s.effectiveSubs(ctx, d.ID)
+	}
 	gamesByDev := map[string]map[string]bool{}
 	last := map[string]int64{}
 	for _, st := range sync {
+		g, ok := gameByID[st.GameID]
+		if !ok || !sysByDev[st.DeviceID][g.SystemID] {
+			continue
+		}
+		pol := db.EffectivePolicy(subsByDev[st.DeviceID], st.DeviceID, g)
+		if !(pol.Battery && st.SaveType != db.SaveState) && !(pol.States && st.SaveType == db.SaveState) {
+			continue
+		}
 		if gamesByDev[st.DeviceID] == nil {
 			gamesByDev[st.DeviceID] = map[string]bool{}
 		}
@@ -145,11 +182,20 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		}
 		cards = append(cards, c)
 	}
+	ignored, _ := db.ListIgnoredPeers(ctx, q)
+	isIgnored := map[string]bool{}
+	for i, p := range ignored {
+		isIgnored[p.ID] = true
+		if n := names[p.ID]; n != "" {
+			ignored[i].Name = n
+		}
+	}
 	for i := range peers {
 		peers[i].Adopted = adoptedPeers[peers[i].ID]
+		peers[i].Ignored = isIgnored[peers[i].ID]
 	}
 	stats := map[string]any{"games": len(games), "open_conflicts": len(open), "unmatched": len(um), "queue": s.e.QueueLen()}
-	writeJSON(w, http.StatusOK, map[string]any{"devices": cards, "peers": peers, "stats": stats, "dry_run": s.e.Config().DryRun})
+	writeJSON(w, http.StatusOK, map[string]any{"devices": cards, "peers": peers, "ignored_peers": ignored, "stats": stats, "dry_run": s.e.Config().DryRun})
 }
 
 func nameOr(names map[string]string, id string) string {
@@ -548,7 +594,12 @@ func slotLabel(k db.SaveKey) string {
 	if k.SaveType == db.SaveBattery {
 		return "Battery save"
 	}
-	app := appName(k.CoreName)
+	app := appName(db.CoreBase(k.CoreName))
+	if f := db.CoreFormat(k.CoreName); f != "" {
+		if _, v, ok := formats.SplitFormat(f); ok {
+			app += " (format v" + strconv.Itoa(v) + ")"
+		}
+	}
 	switch k.Slot {
 	case db.SlotAuto:
 		return app + " · auto state"

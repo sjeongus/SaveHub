@@ -2,7 +2,7 @@ import { useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowRightLeft, CheckCircle2, Circle, FolderSearch, Loader2, ScanSearch, Sparkles, Wand2, FileQuestion, Users } from "lucide-react";
+import { ArrowRightLeft, CheckCircle2, Circle, EyeOff, FolderSearch, Loader2, ScanSearch, Sparkles, Wand2, FileQuestion, Users } from "lucide-react";
 import { api, type AdoptReport, type DiscoverReport } from "@/lib/api";
 import { cn, timeAgo } from "@/lib/utils";
 import { PageHeader } from "@/components/layout";
@@ -166,6 +166,36 @@ function Unmatched() {
   );
 }
 
+function IgnoredDevices() {
+  const qc = useQueryClient();
+  const { data } = useQuery({ queryKey: ["overview"], queryFn: api.overview });
+  const restore = useMutation({
+    mutationFn: (id: string) => api.setPeerIgnored(id, false),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["overview"] });
+      toast.success("Device restored", { description: "It shows up under Devices again." });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const list = data?.ignored_peers ?? [];
+  if (list.length === 0) return <div className="text-sm text-muted-foreground">No ignored devices. Use the hide button on a Syncthing device you never want synced.</div>;
+  return (
+    <div className="space-y-2">
+      {list.map((p) => (
+        <div key={p.id} className="flex items-center justify-between gap-3 rounded-lg border bg-muted/30 px-3 py-2">
+          <div className="min-w-0">
+            <div className="truncate text-sm font-medium">{p.name || p.id.slice(0, 7)}</div>
+            <div className="text-xs text-muted-foreground">Ignored {timeAgo(p.ignored_at)}</div>
+          </div>
+          <Button variant="outline" size="sm" disabled={restore.isPending} onClick={() => restore.mutate(p.id)}>
+            Stop ignoring
+          </Button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Moves() {
   const { data } = useQuery({ queryKey: ["splits"], queryFn: api.splits, refetchInterval: 5000 });
   if (!data || data.length === 0) return <div className="text-sm text-muted-foreground">No devices are being moved. Open a shared group and use “Move a device out”.</div>;
@@ -281,6 +311,17 @@ export function SetupPage() {
             </CardHeader>
             <CardContent>
               <Moves />
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <EyeOff className="size-5 text-primary" /> Ignored devices
+              </CardTitle>
+              <CardDescription>Syncthing devices you chose never to sync. They stay hidden from Devices until you restore them.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <IgnoredDevices />
             </CardContent>
           </Card>
         </div>

@@ -49,11 +49,9 @@ func TestRealRetroArchState(t *testing.T) {
 	if err != nil || kind != RZIP {
 		t.Fatalf("kind=%s err=%v", kind, err)
 	}
-	// mGBA serialized state begins with its version magic 0x010000xx.
-	if raw[3] != 0x01 || raw[2] != 0 || raw[1] != 0 {
-		t.Fatalf("decoded data is not an mGBA state: % x", raw[:8])
+	if !bytes.HasPrefix(raw, []byte("RASTATE")) {
+		t.Fatalf("decoded RetroArch state should be a RASTATE container: % x", raw[:8])
 	}
-	t.Logf("decoded %d bytes, mGBA state version %d", len(raw), raw[0])
 }
 
 func TestDSV(t *testing.T) {
@@ -98,5 +96,41 @@ func TestValidBatterySize(t *testing.T) {
 				t.Errorf("%s %d should be invalid", sys, n)
 			}
 		}
+	}
+}
+
+func TestStateFormat(t *testing.T) {
+	v7 := append([]byte{0x07, 0, 0, 0x01}, make([]byte, 64)...)
+	v11 := append([]byte{0x0b, 0, 0, 0x01}, make([]byte, 64)...)
+	gb := append([]byte{0x02, 0, 0x40, 0}, make([]byte, 64)...)
+	if StateFormat(v7) != "mgba-gba-v7" || StateFormat(gb) != "mgba-gb-v2" || StateFormat([]byte("hello world")) != "" {
+		t.Fatalf("raw: %q %q", StateFormat(v7), StateFormat(gb))
+	}
+	// RetroArch: RZIP( RASTATE v1 { MEM <v11 state>, END } )
+	var ra bytes.Buffer
+	ra.WriteString("RASTATE\x01")
+	ra.WriteString("MEM ")
+	binary.Write(&ra, binary.LittleEndian, uint32(len(v11)))
+	ra.Write(v11)
+	for ra.Len()%8 != 0 {
+		ra.WriteByte(0)
+	}
+	ra.WriteString("END ")
+	binary.Write(&ra, binary.LittleEndian, uint32(0))
+	if f := StateFormat(makeRZIP(ra.Bytes(), 131072)); f != "mgba-gba-v11" {
+		t.Fatalf("retroarch wrapped: %q", f)
+	}
+	if fam, n, ok := SplitFormat("mgba-gba-v11"); !ok || fam != "mgba-gba" || n != 11 {
+		t.Fatal("SplitFormat")
+	}
+}
+
+func TestRealStateFormat(t *testing.T) {
+	b, err := os.ReadFile(os.Getenv("SAVEHUB_RA_STATE"))
+	if err != nil {
+		t.Skip("set SAVEHUB_RA_STATE")
+	}
+	if f := StateFormat(b); f != "mgba-gba-v11" {
+		t.Fatalf("got %q", f)
 	}
 }

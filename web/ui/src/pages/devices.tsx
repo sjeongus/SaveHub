@@ -2,7 +2,7 @@ import { Link } from "react-router";
 import { motion } from "motion/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Check, Clock, Gamepad2, Pencil, Plus, Radio, Smartphone, Users, AlertTriangle, Layers } from "lucide-react";
+import { Check, Clock, EyeOff, Gamepad2, Pencil, Plus, Radio, Smartphone, Users, AlertTriangle, Layers } from "lucide-react";
 import { api, type DeviceCard, type Peer } from "@/lib/api";
 import { itemEnter } from "@/lib/motion";
 import { timeAgo, cn } from "@/lib/utils";
@@ -129,6 +129,15 @@ function DeviceTile({ d, index }: { d: DeviceCard; index: number }) {
 }
 
 function PeerTile({ p, index }: { p: Peer; index: number }) {
+  const qc = useQueryClient();
+  const ignore = useMutation({
+    mutationFn: () => api.setPeerIgnored(p.id, true, p.name),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["overview"] });
+      toast.success(`${p.name || "Device"} ignored`, { description: "Bring it back any time from Setup → Ignored devices." });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
   return (
     <motion.div {...itemEnter(index)}>
       <div className="flex h-full flex-col justify-between rounded-2xl border border-dashed bg-card/30 p-5">
@@ -141,11 +150,18 @@ function PeerTile({ p, index }: { p: Peer; index: number }) {
             <div className="text-xs text-muted-foreground">{p.connected ? "Online in Syncthing" : "Known to Syncthing"}</div>
           </div>
         </div>
-        <Button asChild variant="outline" size="sm" className="mt-4 w-full">
-          <Link to="/setup">
-            <Plus /> Bring under SaveHub
-          </Link>
-        </Button>
+        <div className="mt-4 flex gap-2">
+          <Button asChild variant="outline" size="sm" className="flex-1">
+            <Link to="/setup">
+              <Plus /> Bring under SaveHub
+            </Link>
+          </Button>
+          <Tooltip content="Never sync this device (undo in Setup)">
+            <Button variant="ghost" size="sm" aria-label="Ignore device" disabled={ignore.isPending} onClick={() => ignore.mutate()}>
+              <EyeOff />
+            </Button>
+          </Tooltip>
+        </div>
       </div>
     </motion.div>
   );
@@ -153,7 +169,7 @@ function PeerTile({ p, index }: { p: Peer; index: number }) {
 
 export function DevicesPage() {
   const { data, isLoading } = useQuery({ queryKey: ["overview"], queryFn: api.overview, refetchInterval: 10000 });
-  const loose = data?.peers.filter((p) => !p.adopted) ?? [];
+  const loose = data?.peers.filter((p) => !p.adopted && !p.ignored) ?? [];
   return (
     <>
       <PageHeader title="Devices" subtitle="Every device syncing saves through this hub. Pick one to choose which systems and games it keeps." />

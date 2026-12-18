@@ -49,11 +49,13 @@ export type CompanionStatus = {
 
 export type CompanionCode = { code: string; expires_at: number };
 
-export type Peer = { id: string; name: string; connected: boolean; adopted: boolean };
+export type Peer = { id: string; name: string; connected: boolean; adopted: boolean; ignored: boolean };
+export type IgnoredPeer = { id: string; name: string; ignored_at: number };
 
 export type Overview = {
   devices: DeviceCard[];
   peers: Peer[];
+  ignored_peers: IgnoredPeer[];
   stats: { games: number; open_conflicts: number; unmatched: number; queue: number };
   dry_run: boolean;
 };
@@ -186,6 +188,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export const api = {
   overview: () => call<Overview>("GET", "/api/overview"),
+  setPeerIgnored: (id: string, ignored: boolean, name = "") => call("PUT", `/api/peers/${encodeURIComponent(id)}/ignored`, { ignored, name }),
   health: () => fetch("/api/health").then((r) => r.json() as Promise<Health>),
   device: (id: string) => call<DeviceDetail>("GET", `/api/devices/${encodeURIComponent(id)}`),
   patchDevice: (id: string, body: { display_name?: string; icon?: string }) => call("PATCH", `/api/devices/${encodeURIComponent(id)}`, body),

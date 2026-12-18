@@ -35,3 +35,33 @@ func TestMergeExistingDeviceKeepsRootAndFolders(t *testing.T) {
 		t.Fatalf("stored device changed: %+v", got)
 	}
 }
+
+func TestIgnoredPeers(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	if err := SetPeerIgnored(ctx, s.DB, "AAA", "Chiwa", true); err != nil {
+		t.Fatal(err)
+	}
+	_ = SetPeerIgnored(ctx, s.DB, "AAA", "", true) // re-ignore keeps the name
+	ps, _ := ListIgnoredPeers(ctx, s.DB)
+	if len(ps) != 1 || ps[0].Name != "Chiwa" {
+		t.Fatalf("got %+v", ps)
+	}
+	_ = SetPeerIgnored(ctx, s.DB, "AAA", "", false)
+	if ps, _ = ListIgnoredPeers(ctx, s.DB); len(ps) != 0 {
+		t.Fatalf("unignore failed: %+v", ps)
+	}
+}
+
+func openTestStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if _, err := s.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
