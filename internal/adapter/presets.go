@@ -42,6 +42,13 @@ var Presets = map[string]Preset{
 		State:       "Saves/CurrentProfile/states/{coredir}/{stem}.state{slot}",
 		Thumb:       "Saves/CurrentProfile/states/{coredir}/{stem}.state{slot}.png",
 	},
+	"pokedaisy": {
+		Name:        "pokedaisy",
+		Description: "Pokedaisy (Android/desktop Pokemon-focused GB/GBC/GBA/DS player); folder = the directory holding its saves/ and states/ (set Pokedaisy's saves and states folders to shared storage)",
+		Battery:     "saves/{stem}{ext}",
+		State:       "states/{crc32}/ss{slotn}",
+		Thumb:       "states/{crc32}/ss{slotn}.png",
+	},
 	"muos": {
 		Name:        "muos",
 		Description: "muOS (Anbernic RG35XX family etc.); folder = /mnt/mmc (or /mnt/sdcard)",

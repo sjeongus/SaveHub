@@ -79,7 +79,7 @@ func (e *Engine) reconcile(ctx context.Context, key db.SaveKey, forceRel string)
 			}
 		}
 		if key.SaveType == db.SaveBattery {
-			cands = e.batteryTargets(ctx, d, cands, game, key)
+			cands = e.batteryTargets(ctx, d, cands, game, key, pol.PreferCore)
 		}
 		for _, a := range cands {
 			if err := e.pushTo(ctx, d, a, game, key, rev, canonical, forceRel); err != nil {
@@ -95,9 +95,15 @@ func (e *Engine) reconcile(ctx context.Context, key db.SaveKey, forceRel string)
 // SaveHub has written before); if none does, only the device's first adapter
 // for the system (its default core). This avoids scattering copies into every
 // core folder of a device with several cores for one system.
-func (e *Engine) batteryTargets(ctx context.Context, d db.Device, cands []db.Adapter, game db.Game, key db.SaveKey) []db.Adapter {
+func (e *Engine) batteryTargets(ctx context.Context, d db.Device, cands []db.Adapter, game db.Game, key db.SaveKey, prefer string) []db.Adapter {
 	if len(cands) <= 1 {
 		return cands
+	}
+	var preferred *db.Adapter
+	for i := range cands {
+		if prefer != "" && cands[i].CoreName == prefer {
+			preferred = &cands[i]
+		}
 	}
 	known, _ := db.PathsForKey(ctx, e.store.DB, d.ID, key)
 	knownSet := map[string]bool{}
@@ -116,7 +122,7 @@ func (e *Engine) batteryTargets(ctx context.Context, d db.Device, cands []db.Ada
 			if !ok {
 				break
 			}
-			rel, err := adapter.Render(tmpl, a.BatteryExt, a.CoreName, stem, db.SlotBattery)
+			rel, err := adapter.RenderVars(tmpl, adapter.Vars{Ext: a.BatteryExt, Core: a.CoreName, Stem: stem, CRC: game.RomCRC32, Slot: db.SlotBattery})
 			if err != nil {
 				continue
 			}
@@ -129,6 +135,10 @@ func (e *Engine) batteryTargets(ctx context.Context, d db.Device, cands []db.Ada
 				break
 			}
 		}
+	}
+	if len(out) == 0 && preferred != nil {
+		// Not on the device yet: the app chosen for this system/game gets it.
+		return []db.Adapter{*preferred}
 	}
 	if len(out) == 0 {
 		// No folder holds this game yet: use the device's preferred folder for
@@ -178,13 +188,17 @@ func (e *Engine) pushTo(ctx context.Context, d db.Device, a db.Adapter, game db.
 	// Prefer a stem whose file already exists in this core folder; then the
 	// stem the device last used; then the canonical stem.
 	stem := e.discoverStem(ctx, d, a, game, tmpl, key.Slot)
-	if !e.stemExists(d, a, tmpl, stem, key.Slot) {
+	if !e.stemExists(d, a, game, tmpl, stem, key.Slot) {
 		if ds, err := db.DeviceStem(ctx, e.store.DB, d.ID, game.ID); err == nil && ds != "" {
 			stem = ds
 		}
 	}
-	rel, err := adapter.Render(tmpl, a.BatteryExt, a.CoreName, stem, key.Slot)
+	rel, err := adapter.RenderVars(tmpl, adapter.Vars{Ext: a.BatteryExt, Core: a.CoreName, Stem: stem, CRC: game.RomCRC32, Slot: key.Slot})
 	if err != nil {
+		if strings.Contains(tmpl, "{crc32}") && game.RomCRC32 == "" {
+			e.log.Warn("cannot place save: this frontend names folders by ROM CRC32 and the game has none recorded", "device", d.ID, "game", game.ID)
+			return nil
+		}
 		return err
 	}
 	abs := filepath.Join(e.DeviceRoot(d), filepath.FromSlash(rel))
@@ -246,7 +260,7 @@ func (e *Engine) pushTo(ctx context.Context, d db.Device, a db.Adapter, game db.
 		return err
 	}
 	if key.SaveType == db.SaveState && rev.ThumbnailPath != "" && a.StateThumbTemplate != "" {
-		if trel, err := adapter.Render(a.StateThumbTemplate, a.BatteryExt, a.CoreName, stem, key.Slot); err == nil {
+		if trel, err := adapter.RenderVars(a.StateThumbTemplate, adapter.Vars{Ext: a.BatteryExt, Core: a.CoreName, Stem: stem, CRC: game.RomCRC32, Slot: key.Slot}); err == nil {
 			if img, err := e.vault.ReadFile(rev.ThumbnailPath); err == nil {
 				tabs := filepath.Join(e.DeviceRoot(d), filepath.FromSlash(trel))
 				if err := vault.AtomicWrite(tabs, img); err == nil {
@@ -311,8 +325,8 @@ func (e *Engine) reconcileWhere(ctx context.Context, keep func(db.ActiveSave) bo
 	return nil
 }
 
-func (e *Engine) stemExists(d db.Device, a db.Adapter, tmpl, stem string, slot int) bool {
-	rel, err := adapter.Render(tmpl, a.BatteryExt, a.CoreName, stem, slot)
+func (e *Engine) stemExists(d db.Device, a db.Adapter, game db.Game, tmpl, stem string, slot int) bool {
+	rel, err := adapter.RenderVars(tmpl, adapter.Vars{Ext: a.BatteryExt, Core: a.CoreName, Stem: stem, CRC: game.RomCRC32, Slot: slot})
 	if err != nil {
 		return false
 	}
@@ -332,7 +346,7 @@ func (e *Engine) discoverStem(ctx context.Context, d db.Device, a db.Adapter, ga
 	root := e.DeviceRoot(d)
 	probe := func(t string, s int) string {
 		for _, stem := range stems {
-			if rel, err := adapter.Render(t, a.BatteryExt, a.CoreName, stem, s); err == nil {
+			if rel, err := adapter.RenderVars(t, adapter.Vars{Ext: a.BatteryExt, Core: a.CoreName, Stem: stem, CRC: game.RomCRC32, Slot: s}); err == nil {
 				if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err == nil {
 					return stem
 				}

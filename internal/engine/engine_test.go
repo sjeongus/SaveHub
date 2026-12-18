@@ -714,3 +714,80 @@ func TestSharedCoreFolderRoutesBySystem(t *testing.T) {
 	h.write("deck", "saves/Gambatte/Tetris.srm", []byte("t"))
 	h.ingest("deck", "saves/Gambatte/Tetris.srm", OutUnknownGame)
 }
+
+// The Ayn Thor runs RetroArch and Pokedaisy ("app profiles": one device, two
+// apps, each in its own folders). GBA saves on the Thor should go to
+// Pokedaisy. Play there, sync back, continue on the RG35XXH (muOS / RetroArch
+// mGBA), and back again. Pokedaisy states only travel between Pokedaisy apps.
+func TestPokedaisyHandoff(t *testing.T) {
+	h := newHarness(t)
+	ctx, q := h.ctx, h.e.store.DB
+	must(t, db.UpsertDevice(ctx, q, db.Device{ID: "thor", DisplayName: "AYN Thor", RootPath: "thor", Folders: []db.DeviceFolder{
+		{FolderID: "thor-ra-saves", SubPath: "retroarch/saves"}, {FolderID: "thor-ra-states", SubPath: "retroarch/states"},
+		{FolderID: "thor-pd-saves", SubPath: "pokedaisy/saves"}, {FolderID: "thor-pd-states", SubPath: "pokedaisy/states"}}}))
+	for _, a := range []db.Adapter{
+		{DeviceID: "thor", SystemID: "gba", CoreName: "mgba", BatteryExt: ".srm", Priority: 50,
+			BatteryTemplate: "retroarch/saves/mGBA/{stem}{ext}", StateTemplate: "retroarch/states/mGBA/{stem}.state{slot}"},
+		{DeviceID: "thor", SystemID: "gba", CoreName: "pokedaisy", BatteryExt: ".sav", Priority: 1,
+			BatteryTemplate: "pokedaisy/saves/{stem}{ext}", StateTemplate: "pokedaisy/states/{crc32}/ss{slotn}",
+			StateThumbTemplate: "pokedaisy/states/{crc32}/ss{slotn}.png"},
+	} {
+		_, err := db.UpsertAdapter(ctx, q, a)
+		must(t, err)
+	}
+	must(t, db.SetSubscription(ctx, q, db.Subscription{DeviceID: "thor", SystemID: "gba", SyncBattery: true, SyncStates: true, Mode: "include", PreferCore: "pokedaisy"}))
+	must(t, db.InsertGame(ctx, q, db.Game{ID: "gba/pokemon_emerald", SystemID: "gba", CanonicalStem: "Pokemon Emerald"}))
+	must(t, h.e.Reload(ctx))
+
+	rg := "MUOS/save/file/mGBA/Pokemon Emerald.srm"
+	pd := "pokedaisy/saves/Pokemon Emerald.sav"
+	// 1. Existing save on the RG35XXH reaches Pokedaisy on the Thor (as .sav),
+	//    not RetroArch's mGBA folder (which has more saves, but is not preferred).
+	h.write("muos", rg, []byte("emerald-gym3"))
+	h.ingest("muos", rg, OutPromoted)
+	if !bytes.Equal(h.read("thor", pd), []byte("emerald-gym3")) {
+		t.Fatal("save not placed where Pokedaisy expects it")
+	}
+	if h.exists("thor", "retroarch/saves/mGBA/Pokemon Emerald.srm") {
+		t.Fatal("save should go to the preferred app only")
+	}
+	// 2. Play on the Thor: Pokedaisy writes a new .sav, a dated backup and a state.
+	h.write("thor", pd, []byte("emerald-gym5"))
+	h.write("thor", "pokedaisy/saves/pokedaisy-backups/Pokemon Emerald.backup-20261218-101500.sav", []byte("emerald-gym3"))
+	h.write("thor", "pokedaisy/states/1F1C08FB/game.txt", []byte("Pokemon Emerald.gba\n"))
+	h.write("thor", "pokedaisy/states/1F1C08FB/ss1", []byte("pd-state-slot1"))
+	h.write("thor", "pokedaisy/states/1F1C08FB/ss1.png", pngBytes)
+	h.e.RescanDevice("thor", true)
+	h.e.Drain(ctx)
+	// 3. Pick up on the RG35XXH exactly where we left off.
+	if !bytes.Equal(h.read("muos", rg), []byte("emerald-gym5")) {
+		t.Fatal("RG35XXH did not receive the save played on the Thor")
+	}
+	g, _ := db.GetGame(ctx, q, "gba/pokemon_emerald")
+	if g.RomCRC32 != "1F1C08FB" {
+		t.Fatalf("CRC not learned from game.txt: %q", g.RomCRC32)
+	}
+	a, err := db.GetActive(ctx, q, db.SaveKey{GameID: "gba/pokemon_emerald", SaveType: "state", CoreName: "pokedaisy", Slot: 1})
+	must(t, err)
+	if a.ActiveSHA256 != vault.HashBytes([]byte("pd-state-slot1")) {
+		t.Fatal("Pokedaisy state not versioned")
+	}
+	if h.exists("muos", "MUOS/save/state/mGBA/Pokemon Emerald.state1") {
+		t.Fatal("Pokedaisy state must not be pushed to RetroArch mGBA")
+	}
+	um, _ := db.ListUnmatched(ctx, q)
+	for _, u := range um {
+		if strings.Contains(u.RelPath, "pokedaisy-backups") {
+			t.Fatalf("backups must be ignored, got %+v", u)
+		}
+	}
+	// 4. Continue on the RG35XXH, then back to the Thor.
+	h.write("muos", rg, []byte("emerald-elite4"))
+	h.ingest("muos", rg, OutPromoted)
+	if !bytes.Equal(h.read("thor", pd), []byte("emerald-elite4")) {
+		t.Fatal("Thor did not receive the RG35XXH progress")
+	}
+	if n := len(h.openConflicts()); n != 0 {
+		t.Fatalf("unexpected conflicts: %d", n)
+	}
+}

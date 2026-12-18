@@ -50,6 +50,7 @@ func New(e *engine.Engine, st *syncthing.Client, log *slog.Logger, ui fs.FS) htt
 	mux.HandleFunc("GET /api/games", s.games)
 	mux.HandleFunc("POST /api/games", s.createGame)
 	mux.HandleFunc("POST /api/aliases", s.createAlias)
+	mux.HandleFunc("POST /api/games/crc", s.setCRC)
 	mux.HandleFunc("GET /api/unmatched", s.unmatched)
 	mux.HandleFunc("GET /api/matrix", s.matrix)
 	mux.HandleFunc("PUT /api/subscriptions", s.setSubscription)
@@ -416,6 +417,32 @@ func (s *Server) createAlias(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, req)
 }
 
+func (s *Server) setCRC(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		GameID string `json:"game_id"`
+		CRC32  string `json:"rom_crc32"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	req.CRC32 = strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(req.CRC32)), "CRC:")
+	if len(req.CRC32) != 8 || strings.Trim(req.CRC32, "0123456789ABCDEF") != "" {
+		writeErr(w, http.StatusBadRequest, errors.New("rom_crc32 must be 8 hex digits"))
+		return
+	}
+	if _, err := db.GetGame(ctxOf(r), s.e.Store().DB, req.GameID); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := db.SetGameCRC(ctxOf(r), s.e.Store().DB, req.GameID, req.CRC32); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.e.RescanAll(true)
+	writeJSON(w, http.StatusOK, req)
+}
+
 func (s *Server) unmatched(w http.ResponseWriter, r *http.Request) {
 	v, err := db.ListUnmatched(ctxOf(r), s.e.Store().DB)
 	respond(w, v, err)
@@ -436,19 +463,25 @@ func (s *Server) matrix(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	adapterSystems := map[string]map[string]bool{}
-	adapterCores := map[string]map[string][]string{} // device -> system -> folders used for it
+	type coreRef struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	adapterCores := map[string]map[string][]coreRef{} // device -> system -> apps/folders serving it
 	used := map[string]bool{}
 	for _, a := range ads {
 		if adapterSystems[a.DeviceID] == nil {
 			adapterSystems[a.DeviceID] = map[string]bool{}
-			adapterCores[a.DeviceID] = map[string][]string{}
+			adapterCores[a.DeviceID] = map[string][]coreRef{}
 		}
 		adapterSystems[a.DeviceID][a.SystemID] = true
 		name := a.CoreName
-		if c, ok := catalog.LookupID(a.CoreName); ok {
+		if c, ok := catalog.LookupID(a.CoreName); ok && c.Dir != "" {
 			name = c.Dir
+		} else if a.CoreName == "pokedaisy" {
+			name = "Pokedaisy"
 		}
-		adapterCores[a.DeviceID][a.SystemID] = append(adapterCores[a.DeviceID][a.SystemID], name)
+		adapterCores[a.DeviceID][a.SystemID] = append(adapterCores[a.DeviceID][a.SystemID], coreRef{a.CoreName, name})
 		used[a.SystemID] = true
 	}
 	for _, g := range games {

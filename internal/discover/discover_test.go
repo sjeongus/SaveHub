@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"savehub/internal/db"
@@ -107,5 +108,52 @@ func TestDiscover(t *testing.T) {
 	rep2, _ := Run(ctx, store, devs, Options{})
 	if len(rep2.Games) != 0 || len(rep2.NeedsSystem) != 0 {
 		t.Fatalf("second run not idempotent: %+v %+v", rep2.Games, rep2.NeedsSystem)
+	}
+}
+
+func TestDiscoverAppProfiles(t *testing.T) {
+	dir := t.TempDir()
+	devs := filepath.Join(dir, "devices")
+	for _, f := range []string{
+		"thor/retroarch/saves/mGBA/Metroid Fusion.srm",
+		"thor/retroarch/states/mGBA/Metroid Fusion.state1",
+		"thor/pokedaisy/saves/Pokemon Emerald.sav",
+		"thor/pokedaisy/saves/pokedaisy-backups/Pokemon Emerald.backup-20261201-101500.sav",
+		"thor/pokedaisy/states/1F1C08FB/ss1",
+	} {
+		write(t, filepath.Join(devs, filepath.FromSlash(f)))
+	}
+	ctx := context.Background()
+	store, _ := db.Open(filepath.Join(dir, "savehub.db"))
+	defer store.Close()
+	store.Migrate(ctx)
+	db.UpsertDevice(ctx, store.DB, db.Device{ID: "thor", DisplayName: "thor", RootPath: "thor", Folders: []db.DeviceFolder{
+		{FolderID: "a", SubPath: "retroarch/saves"}, {FolderID: "b", SubPath: "retroarch/states"},
+		{FolderID: "c", SubPath: "pokedaisy/saves"}, {FolderID: "d", SubPath: "pokedaisy/states"}}})
+	rep, err := Run(ctx, store, devs, Options{Apply: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := rep.Devices[0].Layout; !strings.Contains(l, "retroarch/retroarch") || !strings.Contains(l, "pokedaisy/pokedaisy") {
+		t.Fatalf("layout %q", l)
+	}
+	ads, _ := db.AdaptersForDevice(ctx, store.DB, "thor")
+	var pd, ra bool
+	for _, a := range ads {
+		if a.CoreName == "pokedaisy" && a.SystemID == "gba" && a.BatteryTemplate == "pokedaisy/saves/{stem}{ext}" &&
+			a.StateTemplate == "pokedaisy/states/{crc32}/ss{slotn}" && a.BatteryExt == ".sav" {
+			pd = true
+		}
+		if a.CoreName == "mgba" && a.BatteryTemplate == "retroarch/saves/mGBA/{stem}{ext}" {
+			ra = true
+		}
+	}
+	if !pd || !ra {
+		t.Fatalf("both apps should be detected: %+v", ads)
+	}
+	for _, d := range rep.Devices[0].Unknown {
+		if strings.Contains(d, "pokedaisy-backups") {
+			t.Fatal("pokedaisy-backups must not be reported")
+		}
 	}
 }

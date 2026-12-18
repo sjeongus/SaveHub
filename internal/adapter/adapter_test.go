@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"strings"
 	"testing"
 
 	"savehub/internal/db"
@@ -102,13 +103,22 @@ func TestRenderRoundTrip(t *testing.T) {
 	for _, preset := range PresetNames() {
 		a := mustPreset(t, preset, "gba", "mgba", "mGBA", ".sav")
 		m := NewMatcher([]db.Adapter{a})
-		for _, slot := range []int{0, 1, 9, db.SlotAuto} {
-			rel, err := Render(a.StateTemplate, a.BatteryExt, a.CoreName, "Metroid Fusion", slot)
+		slots := []int{0, 1, 9, db.SlotAuto}
+		byCRC := strings.Contains(a.StateTemplate, "{crc32}")
+		if byCRC {
+			slots = []int{0, 1, 9} // {slotn} has no auto slot
+		}
+		for _, slot := range slots {
+			rel, err := RenderVars(a.StateTemplate, Vars{Ext: a.BatteryExt, Core: a.CoreName, Stem: "Metroid Fusion", CRC: "1a2b3c4d", Slot: slot})
 			if err != nil {
 				t.Fatal(err)
 			}
 			got, ok := m.Match(rel)
-			if !ok || got.Kind != KindState || got.Slot != slot || got.Stem != "Metroid Fusion" {
+			wantStem, wantCRC := "Metroid Fusion", ""
+			if byCRC {
+				wantStem, wantCRC = "", "1A2B3C4D"
+			}
+			if !ok || got.Kind != KindState || got.Slot != slot || got.Stem != wantStem || got.CRC != wantCRC {
 				t.Fatalf("%s slot %d: rendered %q, matched %+v ok=%v", preset, slot, rel, got, ok)
 			}
 		}

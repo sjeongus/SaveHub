@@ -385,7 +385,7 @@ func (e *Engine) purgeUnsubscribed(ctx context.Context, deviceID string) error {
 			continue
 		}
 		if v.key.SaveType == db.SaveState && v.mt.Adapter.StateThumbTemplate != "" {
-			if trel, err := adapter.Render(v.mt.Adapter.StateThumbTemplate, v.mt.Adapter.BatteryExt, v.mt.Adapter.CoreName, v.mt.Stem, v.mt.Slot); err == nil {
+			if trel, err := v.mt.Render(v.mt.Adapter.StateThumbTemplate); err == nil {
 				os.Remove(filepath.Join(root, filepath.FromSlash(trel)))
 			}
 		}

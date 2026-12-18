@@ -7,6 +7,8 @@
 //	{slot}   RetroArch slot suffix: "" = slot 0, "N" = slot N, ".auto" = auto slot
 //	{slotn}  plain numeric slot (always digits)
 //	{core}   the adapter's core_name, matched literally
+//	{crc32}  the ROM's CRC32 as 8 hex digits (frontends that key folders by ROM
+//	         checksum, e.g. Pokedaisy states); taken from games.rom_crc32
 //
 // Everything else is matched literally. Paths always use forward slashes and are
 // relative to the device folder root.
@@ -21,7 +23,9 @@ import (
 	"savehub/internal/db"
 )
 
-var placeholderRe = regexp.MustCompile(`\{(stem|ext|slot|slotn|core)\}`)
+var crcRe = regexp.MustCompile(`^[0-9A-Fa-f]{8}$`)
+
+var placeholderRe = regexp.MustCompile(`\{(stem|ext|slot|slotn|core|crc32)\}`)
 
 // Template is a compiled path template.
 type Template struct {
@@ -33,6 +37,7 @@ type Template struct {
 // Fields extracted by a successful match.
 type Fields struct {
 	Stem string
+	CRC  string // upper-case hex, when the template has {crc32}
 	Slot int
 }
 
@@ -42,8 +47,8 @@ func Compile(tmpl, ext, core string) (*Template, error) {
 	if tmpl == "" {
 		return nil, fmt.Errorf("empty template")
 	}
-	if !strings.Contains(tmpl, "{stem}") {
-		return nil, fmt.Errorf("template %q has no {stem}", tmpl)
+	if !strings.Contains(tmpl, "{stem}") && !strings.Contains(tmpl, "{crc32}") {
+		return nil, fmt.Errorf("template %q has no {stem} or {crc32}", tmpl)
 	}
 	t := &Template{Raw: tmpl}
 	var b strings.Builder
@@ -62,6 +67,12 @@ func Compile(tmpl, ext, core string) (*Template, error) {
 			}
 		case "ext":
 			b.WriteString(regexp.QuoteMeta(ext))
+		case "crc32":
+			if seen["crc32"] {
+				b.WriteString(`(?:[0-9A-Fa-f]{8})`)
+			} else {
+				b.WriteString(`(?P<crc32>[0-9A-Fa-f]{8})`)
+			}
 		case "core":
 			b.WriteString(regexp.QuoteMeta(core))
 		case "slot":
@@ -106,9 +117,11 @@ func (t *Template) Match(rel string) (Fields, bool) {
 			f.Stem = m[i]
 		case "slot":
 			f.Slot = parseSlot(m[i])
+		case "crc32":
+			f.CRC = strings.ToUpper(m[i])
 		}
 	}
-	if strings.TrimSpace(f.Stem) == "" {
+	if strings.TrimSpace(f.Stem) == "" && f.CRC == "" {
 		return Fields{}, false
 	}
 	if t.slotKind == "" {
@@ -131,17 +144,35 @@ func parseSlot(s string) int {
 	return n
 }
 
-// Render produces a device-relative path for stem/slot.
+// Render produces a device-relative path for stem/slot (templates without
+// {crc32}).
 func Render(tmpl, ext, core, stem string, slot int) (string, error) {
+	return RenderVars(tmpl, Vars{Ext: ext, Core: core, Stem: stem, Slot: slot})
+}
+
+// Vars are the values substituted into a template.
+type Vars struct {
+	Ext, Core, Stem, CRC string
+	Slot                 int
+}
+
+// RenderVars produces a device-relative path.
+func RenderVars(tmpl string, v Vars) (string, error) {
+	ext, core, stem, slot := v.Ext, v.Core, v.Stem, v.Slot
 	tmpl = strings.TrimPrefix(strings.ReplaceAll(tmpl, "\\", "/"), "/")
-	if strings.ContainsAny(stem, "/\\") || stem == "" || stem == "." || stem == ".." {
+	if strings.Contains(tmpl, "{stem}") && (strings.ContainsAny(stem, "/\\") || stem == "" || stem == "." || stem == "..") {
 		return "", fmt.Errorf("invalid stem %q", stem)
+	}
+	if strings.Contains(tmpl, "{crc32}") && !crcRe.MatchString(v.CRC) {
+		return "", fmt.Errorf("template %q needs the game's ROM CRC32 (set rom_crc32 for this game)", tmpl)
 	}
 	var rerr error
 	out := placeholderRe.ReplaceAllStringFunc(tmpl, func(ph string) string {
 		switch ph {
 		case "{stem}":
 			return stem
+		case "{crc32}":
+			return strings.ToUpper(v.CRC)
 		case "{ext}":
 			return ext
 		case "{core}":

@@ -118,6 +118,7 @@ type Subscription struct {
 	SyncBattery bool   `json:"sync_battery"`
 	SyncStates  bool   `json:"sync_states"`
 	Mode        string `json:"mode"`
+	PreferCore  string `json:"prefer_core,omitempty"` // app/core that receives new games on this device
 }
 
 type Revision struct {
@@ -489,7 +490,7 @@ func DeleteAdapter(ctx context.Context, q DBTX, id int64) error {
 // ---------- subscriptions ----------
 
 func ListSubscriptions(ctx context.Context, q DBTX, deviceID string) ([]Subscription, error) {
-	query := `SELECT id, device_id, system_id, game_id, sync_battery, sync_states, mode FROM subscriptions`
+	query := `SELECT id, device_id, system_id, game_id, sync_battery, sync_states, mode, prefer_core FROM subscriptions`
 	var args []any
 	if deviceID != "" {
 		query += ` WHERE device_id=?`
@@ -503,11 +504,11 @@ func ListSubscriptions(ctx context.Context, q DBTX, deviceID string) ([]Subscrip
 	var out []Subscription
 	for rows.Next() {
 		var s Subscription
-		var sys, game sql.NullString
-		if err := rows.Scan(&s.ID, &s.DeviceID, &sys, &game, &s.SyncBattery, &s.SyncStates, &s.Mode); err != nil {
+		var sys, game, pref sql.NullString
+		if err := rows.Scan(&s.ID, &s.DeviceID, &sys, &game, &s.SyncBattery, &s.SyncStates, &s.Mode, &pref); err != nil {
 			return nil, err
 		}
-		s.SystemID, s.GameID = sys.String, game.String
+		s.SystemID, s.GameID, s.PreferCore = sys.String, game.String, pref.String
 		out = append(out, s)
 	}
 	return out, rows.Err()
@@ -529,16 +530,17 @@ func SetSubscription(ctx context.Context, q DBTX, s Subscription) error {
 	if s.GameID != "" {
 		sys = "" // game rules carry only game_id
 	}
-	_, err = q.ExecContext(ctx, `INSERT INTO subscriptions(device_id, system_id, game_id, sync_battery, sync_states, mode)
-		VALUES(?,?,?,?,?,?)`, s.DeviceID, ns(sys), ns(s.GameID), s.SyncBattery, s.SyncStates, s.Mode)
+	_, err = q.ExecContext(ctx, `INSERT INTO subscriptions(device_id, system_id, game_id, sync_battery, sync_states, mode, prefer_core)
+		VALUES(?,?,?,?,?,?,?)`, s.DeviceID, ns(sys), ns(s.GameID), s.SyncBattery, s.SyncStates, s.Mode, ns(s.PreferCore))
 	return err
 }
 
 // Policy is the effective subscription of a device for a game.
 type Policy struct {
-	Battery bool   `json:"battery"`
-	States  bool   `json:"states"`
-	Source  string `json:"source"` // "game", "system" or "none"
+	Battery    bool   `json:"battery"`
+	States     bool   `json:"states"`
+	Source     string `json:"source"`                // "game", "system" or "none"
+	PreferCore string `json:"prefer_core,omitempty"` // app/core that receives new games
 }
 
 // EffectivePolicy evaluates rules: a game-level rule beats a system-level rule;
@@ -560,10 +562,14 @@ func EffectivePolicy(subs []Subscription, deviceID string, g Game) Policy {
 		if s.Mode == "exclude" {
 			return Policy{Source: src}
 		}
-		return Policy{Battery: s.SyncBattery, States: s.SyncStates, Source: src}
+		return Policy{Battery: s.SyncBattery, States: s.SyncStates, Source: src, PreferCore: s.PreferCore}
 	}
 	if gameRule != nil {
-		return pick(gameRule, "game")
+		p := pick(gameRule, "game")
+		if p.PreferCore == "" && sysRule != nil {
+			p.PreferCore = sysRule.PreferCore // a game rule without a preference inherits the system's
+		}
+		return p
 	}
 	if sysRule != nil {
 		return pick(sysRule, "system")
@@ -884,4 +890,16 @@ func PathsForKey(ctx context.Context, q DBTX, deviceID string, k SaveKey) ([]str
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+// ResolveCRC finds a game of systemID by ROM CRC32 (case-insensitive).
+func ResolveCRC(ctx context.Context, q DBTX, systemID, crc string) (Game, error) {
+	g, err := scanGame(q.QueryRowContext(ctx, `SELECT `+gameCols+` FROM games WHERE system_id=? AND upper(rom_crc32)=upper(?)`, systemID, crc))
+	return g, notFound(err)
+}
+
+// SetGameCRC records a game's ROM CRC32 (upper-case hex).
+func SetGameCRC(ctx context.Context, q DBTX, gameID, crc string) error {
+	_, err := q.ExecContext(ctx, `UPDATE games SET rom_crc32=upper(?) WHERE id=?`, crc, gameID)
+	return err
 }

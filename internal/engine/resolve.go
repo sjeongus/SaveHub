@@ -37,7 +37,13 @@ func ResolveMatches(ctx context.Context, q db.DBTX, matches []adapter.Match) (Re
 		}
 		seen[sys] = true
 		r.Systems = append(r.Systems, sys)
-		g, err := db.ResolveStem(ctx, q, sys, m.Stem)
+		var g db.Game
+		var err error
+		if m.Stem == "" && m.CRC != "" {
+			g, err = db.ResolveCRC(ctx, q, sys, m.CRC) // folder keyed by ROM checksum
+		} else {
+			g, err = db.ResolveStem(ctx, q, sys, m.Stem)
+		}
 		if errors.Is(err, db.ErrNotFound) {
 			continue
 		}

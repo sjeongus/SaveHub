@@ -19,6 +19,9 @@ type Core struct {
 	Primary string
 }
 
+// Pokedaisy is the flat-folder Pokedaisy app (not a RetroArch core folder).
+var Pokedaisy Core
+
 // Cores is keyed by lower-cased folder name.
 var Cores = map[string]Core{}
 
@@ -77,6 +80,9 @@ func init() {
 	add("Handy", "handy", []string{"lynx"}, "")
 	add("Beetle Lynx", "mednafen_lynx", []string{"lynx"}, "")
 	add("Beetle VB", "mednafen_vb", []string{"vb"}, "")
+	// Pokedaisy keeps all its saves in one flat folder; its states are its own
+	// (mGBA-based "extended .ss") format, so they only sync between Pokedaisy installs.
+	Pokedaisy = Core{Dir: "", ID: "pokedaisy", Systems: []string{"gba", "gb", "gbc", "nds"}}
 
 	// Folders named after the system (standalone emulators, some Android
 	// frontends): e.g. "GBA/Pokemon Unbound.sav".

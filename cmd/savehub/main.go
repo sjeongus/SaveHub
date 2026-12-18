@@ -52,6 +52,7 @@ Commands:
                  [--companion rtc=saves/{coredir}/{stem}.rtc ...]  (files that travel with the battery save)
   add-game       Register a game:    --system --stem [--id --cover]
   add-alias      Map a filename stem to a game: --game --alias [--system]
+  set-crc        Record a game's ROM CRC32: --game <id> --crc32 <8 hex digits>
   healthcheck    Exit 0 if GET /api/health on PORT succeeds (for Docker HEALTHCHECK).
   version        Print the version.
 
@@ -85,6 +86,8 @@ func main() {
 		err = addAdapter(args)
 	case "add-game":
 		err = addGame(args)
+	case "set-crc":
+		err = setCRC(args)
 	case "add-alias":
 		err = addAlias(args)
 	case "healthcheck":
@@ -418,6 +421,7 @@ func addGame(args []string) error {
 	stem := fs.String("stem", "", "canonical filename stem")
 	id := fs.String("id", "", "game id (default <system>/<slug>)")
 	cover := fs.String("cover", "", "cover path relative to COVERS_DIR")
+	crc := fs.String("crc32", "", "ROM CRC32 (8 hex digits), needed by frontends that name folders by checksum (Pokedaisy states)")
 	fs.Parse(args)
 	if *sys == "" || *stem == "" {
 		return errors.New("--system and --stem are required")
@@ -429,7 +433,7 @@ func addGame(args []string) error {
 	}
 	defer store.Close()
 	ctx := context.Background()
-	g := db.Game{ID: *id, SystemID: *sys, CanonicalStem: *stem, CoverPath: *cover}
+	g := db.Game{ID: *id, SystemID: *sys, CanonicalStem: *stem, CoverPath: *cover, RomCRC32: strings.ToUpper(*crc)}
 	if g.ID == "" {
 		if g.ID, err = engine.NewGameID(ctx, store.DB, g.SystemID, g.CanonicalStem); err != nil {
 			return err
@@ -469,6 +473,31 @@ func addAlias(args []string) error {
 		return err
 	}
 	fmt.Printf("alias %q -> %s\n", *alias, g.ID)
+	return nil
+}
+
+func setCRC(args []string) error {
+	fs := flag.NewFlagSet("set-crc", flag.ExitOnError)
+	game := fs.String("game", "", "game id")
+	crc := fs.String("crc32", "", "ROM CRC32")
+	fs.Parse(args)
+	c := strings.ToUpper(strings.TrimSpace(*crc))
+	if len(c) != 8 || strings.Trim(c, "0123456789ABCDEF") != "" {
+		return errors.New("--crc32 must be 8 hex digits")
+	}
+	cfg, _ := config.Load(false)
+	store, err := openStore(cfg)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	if _, err := db.GetGame(context.Background(), store.DB, *game); err != nil {
+		return fmt.Errorf("game %q: %w", *game, err)
+	}
+	if err := db.SetGameCRC(context.Background(), store.DB, *game, c); err != nil {
+		return err
+	}
+	fmt.Printf("%s rom_crc32=%s\n", *game, c)
 	return nil
 }
 

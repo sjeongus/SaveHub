@@ -290,7 +290,9 @@ func cloneDevice(root, dst string, m *adapter.Matcher) (int, error) {
 			}
 			return nil
 		}
-		if _, ok := m.Match(rel); !ok && !adapter.IsIgnored(rel) {
+		// Save files, in-flight Syncthing temp files, and game.txt sidecars
+		// (Pokedaisy names its CRC-keyed state folders with one).
+		if _, ok := m.Match(rel); !ok && !adapter.IsIgnored(rel) && de.Name() != "game.txt" {
 			return nil
 		}
 		info, err := de.Info()

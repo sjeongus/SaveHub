@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"savehub/internal/adapter"
+	"savehub/internal/catalog"
 	"savehub/internal/db"
 	"savehub/internal/plugins"
 	"savehub/internal/validate"
@@ -103,6 +104,18 @@ func (e *Engine) ingestDepth(ctx context.Context, device, rel string, depth int)
 	if err != nil {
 		return OutError, err
 	}
+	if !res.Found && !res.Ambiguous && mt.CRC != "" && !e.cfg.DryRun {
+		// Folder keyed by ROM CRC32 that SaveHub has not seen: learn which game
+		// it is from a game.txt the frontend keeps beside it, if any.
+		if e.learnCRC(ctx, d, rel, mt.CRC, res.Systems) {
+			if res, err = ResolveMatches(ctx, e.store.DB, matches); err != nil {
+				return OutError, err
+			}
+		}
+	}
+	if !res.Found && mt.Stem == "" && mt.CRC != "" {
+		mt.Stem = "crc:" + mt.CRC // shown in Unmatched; pick the game there to record its CRC
+	}
 	if res.Ambiguous {
 		e.log.Warn("filename matches a registered game in several systems; not syncing until resolved", "device", device, "path", rel, "systems", res.Systems)
 		e.recordUnmatched(ctx, db.Unmatched{DeviceID: device, RelPath: rel, SystemID: strings.Join(res.Systems, ","), Stem: mt.Stem, Reason: "ambiguous_system"})
@@ -167,7 +180,7 @@ func (e *Engine) ingestDepth(ctx context.Context, device, rel string, depth int)
 			e.attachThumbnailIfMissing(ctx, d, mt, game, key, sha)
 		}
 		if !e.cfg.DryRun {
-			db.SetDeviceStem(ctx, e.store.DB, device, game.ID, mt.Stem)
+			e.rememberStem(ctx, device, game.ID, mt.Stem)
 		}
 		e.remember(device, rel, st)
 		return OutLoopback, nil
@@ -267,7 +280,7 @@ func (e *Engine) ingestDepth(ctx context.Context, device, rel string, depth int)
 	if key.SaveType == db.SaveState && !mt.ConflictCopy {
 		e.attachThumbnailIfMissing(ctx, d, mt, game, key, rev.SHA256)
 	}
-	db.SetDeviceStem(ctx, e.store.DB, device, game.ID, mt.Stem)
+	e.rememberStem(ctx, device, game.ID, mt.Stem)
 
 	expected := ""
 	if hasActive {
@@ -303,6 +316,49 @@ func (e *Engine) ingestDepth(ctx context.Context, device, rel string, depth int)
 	}
 	e.remember(device, rel, st)
 	return out, nil
+}
+
+// rememberStem records the ROM filename a device uses for a game (ignored for
+// paths keyed by CRC, which carry no filename).
+func (e *Engine) rememberStem(ctx context.Context, device, gameID, stem string) {
+	if stem != "" && !strings.HasPrefix(stem, "crc:") {
+		db.SetDeviceStem(ctx, e.store.DB, device, gameID, stem)
+	}
+}
+
+// learnCRC reads a game.txt next to a CRC-keyed path (Pokedaisy keeps one in
+// each per-game states folder) and, if its first line names exactly one
+// registered game among the candidate systems, records the CRC on that game.
+func (e *Engine) learnCRC(ctx context.Context, d db.Device, rel, crc string, systems []string) bool {
+	dir := path.Dir(rel)
+	for dir != "." && dir != "/" {
+		b, err := os.ReadFile(filepath.Join(e.DeviceRoot(d), filepath.FromSlash(dir), "game.txt"))
+		if err == nil {
+			name := ""
+			for _, line := range strings.Split(string(b), "\n") {
+				if line = strings.TrimSpace(line); line != "" {
+					name = line
+					break
+				}
+			}
+			name = catalog.StripROMExt(path.Base(strings.ReplaceAll(name, "\\", "/")))
+			var hits []db.Game
+			for _, s := range systems {
+				if g, err := db.ResolveStem(ctx, e.store.DB, s, name); err == nil {
+					hits = append(hits, g)
+				}
+			}
+			if len(hits) == 1 && hits[0].RomCRC32 == "" {
+				if err := db.SetGameCRC(ctx, e.store.DB, hits[0].ID, crc); err == nil {
+					e.log.Info("learned ROM CRC32 from game.txt", "game", hits[0].ID, "crc32", crc)
+					return true
+				}
+			}
+			return false
+		}
+		dir = path.Dir(dir)
+	}
+	return false
 }
 
 // markPath records that rel on device holds the given revision (per-path and
@@ -400,7 +456,7 @@ func (e *Engine) attachThumbnailIfMissing(ctx context.Context, d db.Device, mt a
 	if err != nil || rev.ThumbnailPath != "" {
 		return
 	}
-	trel, err := adapter.Render(mt.Adapter.StateThumbTemplate, mt.Adapter.BatteryExt, mt.Adapter.CoreName, mt.Stem, mt.Slot)
+	trel, err := mt.Render(mt.Adapter.StateThumbTemplate)
 	if err != nil {
 		return
 	}
@@ -556,7 +612,7 @@ func (e *Engine) newerCandidate(ctx context.Context, game db.Game, key db.SaveKe
 			cands = append([]string{ds}, stems...)
 		}
 		for _, stem := range cands {
-			rel, err := adapter.Render(tmpl, a.BatteryExt, a.CoreName, stem, key.Slot)
+			rel, err := adapter.RenderVars(tmpl, adapter.Vars{Ext: a.BatteryExt, Core: a.CoreName, Stem: stem, CRC: game.RomCRC32, Slot: key.Slot})
 			if err != nil || (d.ID == self && rel == selfRel) {
 				continue
 			}

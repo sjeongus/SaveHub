@@ -121,6 +121,38 @@ Built-in presets (`{coredir}` is the on-disk core directory, e.g. `gpSP` or `mGB
 
 Each preset's thumbnail template is its state template with `.png` appended.
 
+**Systems first, apps second.** SaveHub's view is organised by system and game: GB and GBC are separate systems, even though RetroArch keeps both in its `Gambatte/` folder. The Matrix shows systems × devices. Under each checkbox it shows which of that device's apps serve the system. When SaveHub pushes a save, it writes the file where that device's app expects it.
+
+When one folder serves several systems (`Gambatte/` for gb + gbc, `mGBA/` for gba/gb/gbc, Pokedaisy's flat folder for gb/gbc/gba/nds), SaveHub works out each file's system from the game registry and never guesses:
+
+* A name that is registered in exactly one candidate system belongs to that system.
+* An unregistered name is listed under **Setup → Unmatched** with its candidate systems.
+* A name registered in several candidate systems is flagged.
+
+**Automatic discovery.** `savehub discover` (or **Setup → Detect layouts**) scans every device folder:
+
+* It recognises RetroArch, OnionOS, muOS and Pokedaisy layouts, including several apps on one device ("app profiles", one Syncthing folder pair per app).
+* It maps each core folder to its systems, using a built-in catalog of common RetroArch cores.
+* It detects the battery extension, states kept next to saves, and companions such as Gambatte `.rtc` and Beetle `*.1.mcr`.
+* It groups the games it finds across devices. Names that differ only by region or dump tags, or by a ROM extension, become one game with aliases.
+
+Discovery only previews by default and never touches device files. Flags:
+
+* `--apply` registers the adapters, games and aliases.
+* `--subscribe` also subscribes each device to its detected systems.
+* `--assume gambatte=gbc` classifies unregistered names found in a shared folder.
+* mGBA defaults to `gba` for unregistered names.
+
+**Preferred app per device.** Some devices have several apps for one system, such as RetroArch mGBA and Pokedaisy on an Android handheld. You can choose which app receives a game that isn't on the device yet, for a whole system or per game (the dropdown in the Matrix, or `prefer_core` on a subscription). Games already on the device keep syncing to the app folders that hold them.
+
+**Pokedaisy.** Use the `pokedaisy` preset, or let `discover` detect it:
+
+* Battery saves use `saves/{stem}.sav`. They are mGBA-compatible, so a game played in Pokedaisy continues in RetroArch mGBA on another device, and back.
+* `pokedaisy-backups/` is ignored.
+* States use `states/{crc32}/ss{N}`. They are Pokedaisy's own format, so they only sync between Pokedaisy installs.
+* The ROM CRC32 is learned from the `game.txt` that Pokedaisy keeps in each state folder. You can also set it with `savehub set-crc`, or by picking the game under Unmatched.
+* On Android, set Pokedaisy's saves and states folders to shared storage, so that Syncthing can reach them.
+
 **Devices with several Syncthing folders.** A device can share its saves and states as separate Syncthing folders. It keeps one root on the hub (`/devices/<id>`), and each folder maps to a sub-path of that root. On the hub, point the device's `saves` folder at `/devices/<id>/saves` and its `states` folder at `/devices/<id>/states`. The `retroarch` preset's templates then work unchanged:
 
 ```sh

@@ -90,11 +90,17 @@ async function viewMatrix(el) {
       }
       const r = sysRule(d.id, sys.id);
       const on = r && r.mode === "include";
-      const cores = ((m.adapter_cores[d.id] || {})[sys.id] || []).join(", ");
+      const coreList = (m.adapter_cores[d.id] || {})[sys.id] || [];
+      const cores =
+        coreList.length > 1 && on
+          ? `new games → <select class="small" data-prefer="${esc(d.id)}|${esc(sys.id)}"><option value="">auto</option>${coreList
+              .map((c) => `<option value="${esc(c.id)}" ${r.prefer_core === c.id ? "selected" : ""}>${esc(c.name)}</option>`)
+              .join("")}</select>`
+          : esc(coreList.map((c) => c.name).join(", "));
       html += `<td class="cell">
         <label><input type="checkbox" data-kind="sys" data-dev="${esc(d.id)}" data-sys="${esc(sys.id)}" data-field="b" ${on && r.sync_battery ? "checked" : ""}>B</label>
         <label><input type="checkbox" data-kind="sys" data-dev="${esc(d.id)}" data-sys="${esc(sys.id)}" data-field="s" ${on && r.sync_states ? "checked" : ""}>S</label>
-        <div class="muted" style="font-size:11px;font-weight:normal">${esc(cores)}</div></td>`;
+        <div class="muted" style="font-size:11px;font-weight:normal">${cores}</div></td>`;
     }
     html += `</tr>`;
     for (const g of m.games.filter((g) => g.system_id === sys.id)) {
@@ -106,10 +112,18 @@ async function viewMatrix(el) {
         }
         const eff = m.effective[d.id][g.id];
         const override = gameRule(d.id, g.id);
+        const gCores = (m.adapter_cores[d.id] || {})[sys.id] || [];
+        const pref =
+          gCores.length > 1 && eff.battery
+            ? `<div><select class="small" title="App that receives this game on this device" data-gprefer="${esc(d.id)}|${esc(g.id)}">
+                <option value="">${override && override.prefer_core ? "auto" : "as system"}</option>${gCores
+                  .map((c) => `<option value="${esc(c.id)}" ${override && override.prefer_core === c.id ? "selected" : ""}>${esc(c.name)}</option>`)
+                  .join("")}</select></div>`
+            : "";
         html += `<td class="cell ${override ? "" : "inherited"}">
           <label><input type="checkbox" data-kind="game" data-dev="${esc(d.id)}" data-game="${esc(g.id)}" data-field="b" ${eff.battery ? "checked" : ""}>B</label>
           <label><input type="checkbox" data-kind="game" data-dev="${esc(d.id)}" data-game="${esc(g.id)}" data-field="s" ${eff.states ? "checked" : ""}>S</label>
-          ${override ? `<button class="small" title="Clear override" data-reset="${esc(d.id)}|${esc(g.id)}">↺</button>` : ""}</td>`;
+          ${override ? `<button class="small" title="Clear override" data-reset="${esc(d.id)}|${esc(g.id)}">↺</button>` : ""}${pref}</td>`;
       }
       html += `</tr>`;
     }
@@ -139,6 +153,31 @@ async function viewMatrix(el) {
         }
         await api("PUT", "/api/subscriptions", body);
         toast("Subscription updated");
+        route();
+      })
+    )
+  );
+  el.querySelectorAll("[data-prefer]").forEach((sel) =>
+    sel.addEventListener("change", () =>
+      guarded(async () => {
+        const [dev, sys] = sel.dataset.prefer.split("|");
+        const r = sysRule(dev, sys);
+        await api("PUT", "/api/subscriptions", {
+          device_id: dev, system_id: sys, sync_battery: r.sync_battery, sync_states: r.sync_states, mode: r.mode, prefer_core: sel.value,
+        });
+        toast(sel.value ? "New games on this device will go to the chosen app" : "Automatic folder choice");
+      })
+    )
+  );
+  el.querySelectorAll("[data-gprefer]").forEach((sel) =>
+    sel.addEventListener("change", () =>
+      guarded(async () => {
+        const [dev, gid] = sel.dataset.gprefer.split("|");
+        const eff = m.effective[dev][gid];
+        await api("PUT", "/api/subscriptions", {
+          device_id: dev, game_id: gid, sync_battery: eff.battery, sync_states: eff.states, mode: "include", prefer_core: sel.value,
+        });
+        toast("Saved");
         route();
       })
     )
@@ -477,7 +516,12 @@ async function viewSetup(el) {
       guarded(async () => {
         if (!s.value) return;
         const [, alias_stem] = s.dataset.aliasfor.split("|");
-        await api("POST", "/api/aliases", { alias_stem, game_id: s.value }); // system taken from the chosen game
+        if (alias_stem.startsWith("crc:")) {
+          // A folder named by ROM checksum (e.g. Pokedaisy states): record the CRC on the game.
+          await api("POST", "/api/games/crc", { game_id: s.value, rom_crc32: alias_stem });
+        } else {
+          await api("POST", "/api/aliases", { alias_stem, game_id: s.value }); // system taken from the chosen game
+        }
         toast("Alias added; rescanning");
         setTimeout(route, 500);
       })

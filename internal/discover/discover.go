@@ -111,7 +111,7 @@ func Run(ctx context.Context, store *db.Store, devicesDir string, opt Options) (
 	var proposed []db.Adapter
 	for _, d := range devs {
 		root := engine.ResolveRoot(devicesDir, d)
-		dl, ads := detectDevice(d.ID, root)
+		dl, ads := detectDevice(d.ID, root, appRoots(d))
 		rep.Devices = append(rep.Devices, dl)
 		proposed = append(proposed, ads...)
 	}
@@ -187,39 +187,66 @@ func Run(ctx context.Context, store *db.Store, devicesDir string, opt Options) (
 	for _, g := range registered {
 		regKey[g.SystemID+"\x00"+catalog.GameKey(g.CanonicalStem)] = g
 	}
-	for nk, n := range needs {
-		key := nk[strings.IndexByte(nk, 0)+1:]
-		var hit []string
-		for _, s := range n.Systems {
-			if _, ok := groups[s+"\x00"+key]; ok {
-				hit = append(hit, s)
-			} else if _, ok := regKey[s+"\x00"+key]; ok {
-				hit = append(hit, s)
-			}
+	// Resolve in passes (deterministic order) so that a save resolved by one
+	// rule (e.g. mGBA's primary system) can then anchor the same game found in
+	// another shared folder (e.g. Pokedaisy's flat folder).
+	var pending []string
+	for nk := range needs {
+		pending = append(pending, nk)
+	}
+	sort.Strings(pending)
+	addTo := func(sys, key string, n *NeedsSystem) {
+		k := sys + "\x00" + key
+		g := groups[k]
+		if g == nil {
+			g = &group{system: sys, stems: map[string]int{}, devices: map[string]bool{}}
+			groups[k] = g
 		}
-		if len(hit) == 0 {
-			// No evidence anywhere: use an explicit --assume for this core,
-			// else the core's primary system (mGBA -> gba), else ask.
-			if s := opt.Assume[n.core]; s != "" && contains(n.Systems, s) {
-				hit = []string{s}
-			} else if c, ok := catalog.LookupID(n.core); ok && c.Primary != "" {
-				hit = []string{c.Primary}
-			}
+		g.stems[n.Stem]++
+		for _, p := range n.Paths {
+			g.devices[p[:strings.IndexByte(p, ':')]] = true
 		}
-		if len(hit) == 1 {
-			k := hit[0] + "\x00" + key
-			g := groups[k]
-			if g == nil {
-				g = &group{system: hit[0], stems: map[string]int{}, devices: map[string]bool{}}
-				groups[k] = g
+	}
+	for useDefaults := false; ; {
+		progress := false
+		var still []string
+		for _, nk := range pending {
+			n := needs[nk]
+			key := nk[strings.IndexByte(nk, 0)+1:]
+			var hit []string
+			for _, s := range n.Systems {
+				if _, ok := groups[s+"\x00"+key]; ok {
+					hit = append(hit, s)
+				} else if _, ok := regKey[s+"\x00"+key]; ok {
+					hit = append(hit, s)
+				}
 			}
-			g.stems[n.Stem]++
-			for _, p := range n.Paths {
-				g.devices[p[:strings.IndexByte(p, ':')]] = true
+			if len(hit) == 0 && useDefaults {
+				// No evidence anywhere: use an explicit --assume for this core,
+				// else the core's primary system (mGBA -> gba), else ask.
+				if s := opt.Assume[n.core]; s != "" && contains(n.Systems, s) {
+					hit = []string{s}
+				} else if c, ok := catalog.LookupID(n.core); ok && c.Primary != "" {
+					hit = []string{c.Primary}
+				}
 			}
-			continue
+			if len(hit) == 1 {
+				addTo(hit[0], key, n)
+				progress = true
+				continue
+			}
+			still = append(still, nk)
 		}
-		rep.NeedsSystem = append(rep.NeedsSystem, *n)
+		pending = still
+		if !progress {
+			if useDefaults {
+				break
+			}
+			useDefaults = true
+		}
+	}
+	for _, nk := range pending {
+		rep.NeedsSystem = append(rep.NeedsSystem, *needs[nk])
 	}
 	sort.Slice(rep.NeedsSystem, func(i, j int) bool { return rep.NeedsSystem[i].Stem < rep.NeedsSystem[j].Stem })
 
@@ -331,87 +358,145 @@ func apply(ctx context.Context, tx db.DBTX, rep *Report, proposed []db.Adapter, 
 	return nil
 }
 
-// detectDevice inspects one device root.
-func detectDevice(deviceID, root string) (Device, []db.Adapter) {
+// appRoots lists where apps may live inside a device folder: the device root
+// plus the parent of every registered Syncthing folder sub-path (a device with
+// folders "retroarch/saves" and "pokedaisy/saves" has apps at "retroarch" and
+// "pokedaisy"). Lets one device carry several frontends ("app profiles").
+func appRoots(d db.Device) []string {
+	seen := map[string]bool{"": true}
+	out := []string{""}
+	for _, f := range d.Folders {
+		if f.SubPath == "" {
+			continue
+		}
+		for _, cand := range []string{path.Dir(f.SubPath), f.SubPath} {
+			if cand == "." {
+				cand = ""
+			}
+			if !seen[cand] {
+				seen[cand] = true
+				out = append(out, cand)
+			}
+		}
+	}
+	return out
+}
+
+// detectDevice inspects one device folder (and the app roots inside it).
+func detectDevice(deviceID, root string, apps []string) (Device, []db.Adapter) {
 	dl := Device{Device: deviceID, Folders: []Folder{}, Systems: []string{}}
 	var ads []db.Adapter
 	sysSet := map[string]bool{}
-	for _, l := range layouts {
-		var saveDirs, stateDirs []string
-		if existsExact(root, l.saves) {
-			saveDirs = listDirs(filepath.Join(root, filepath.FromSlash(l.saves)))
-		}
-		if existsExact(root, l.states) {
-			stateDirs = listDirs(filepath.Join(root, filepath.FromSlash(l.states)))
-		}
-		if len(saveDirs) == 0 && len(stateDirs) == 0 {
-			continue
-		}
+	addLayout := func(name string) {
 		if dl.Layout == "" {
-			dl.Layout = l.name
-		} else {
-			dl.Layout += "+" + l.name
+			dl.Layout = name
+		} else if !strings.Contains("+"+dl.Layout+"+", "+"+name+"+") {
+			dl.Layout += "+" + name
 		}
-		for _, base := range []string{l.saves, l.states} {
-			if n := countFiles(filepath.Join(root, filepath.FromSlash(base)), func(n string) bool {
-				return saveExts[strings.ToLower(path.Ext(n))] || (strings.Contains(n, ".state") && !strings.HasSuffix(strings.ToLower(n), ".png"))
-			}); n > 0 {
-				dl.Unknown = append(dl.Unknown, fmt.Sprintf("%s/ (%d file(s) not in a core folder; system unknown)", base, n))
+	}
+	for _, app := range apps {
+		join := func(rel string) string {
+			if app == "" {
+				return rel
 			}
+			return path.Join(app, rel)
 		}
-		names := map[string]bool{}
-		for _, n := range append(saveDirs, stateDirs...) {
-			names[n] = true
-		}
-		var sorted []string
-		for n := range names {
-			sorted = append(sorted, n)
-		}
-		sort.Strings(sorted)
-		for _, dir := range sorted {
-			saveDir := filepath.Join(root, filepath.FromSlash(l.saves), dir)
-			stateDir := filepath.Join(root, filepath.FromSlash(l.states), dir)
+		if isPokedaisy(root, app) {
+			addLayout(join("pokedaisy"))
+			saveDir := filepath.Join(root, filepath.FromSlash(join("saves")))
 			ext, nsave := dominantExt(saveDir)
-			isState := func(n string) bool {
-				return strings.Contains(n, ".state") && !strings.HasSuffix(strings.ToLower(n), ".png")
+			if nsave == 0 {
+				ext = ".sav"
 			}
-			nstate := countFiles(stateDir, isState)
-			stateBase := l.states
-			if inSaves := countFiles(saveDir, isState); nstate == 0 && inSaves > 0 {
-				stateBase, nstate = l.saves, inSaves // this frontend keeps states next to its saves
-			}
-			core, ok := catalog.Lookup(dir)
-			if !ok {
-				if nsave > 0 || nstate > 0 {
-					dl.Unknown = append(dl.Unknown, path.Join(l.saves, dir))
-				}
-				continue
-			}
-			if nsave == 0 && nstate == 0 {
-				continue
-			}
-			f := Folder{Path: path.Join(l.saves, dir), Core: core.ID, Systems: core.Systems, Ext: ext, Saves: nsave + nstate}
-			dl.Folders = append(dl.Folders, f)
-			var comps []string
-			if core.Companions != "" {
-				cs, _ := adapter.ParseCompanions(core.Companions)
-				for _, c := range cs {
-					comps = append(comps, c.Name+"="+path.Join(l.saves, dir, c.Template))
-				}
-			}
-			for _, s := range core.Systems {
+			nstate := countStateDirs(filepath.Join(root, filepath.FromSlash(join("states"))))
+			c := catalog.Pokedaisy
+			dl.Folders = append(dl.Folders, Folder{Path: join("saves"), Core: c.ID, Systems: c.Systems, Ext: ext, Saves: nsave + nstate})
+			for _, s := range c.Systems {
 				sysSet[s] = true
-				ads = append(ads, db.Adapter{
-					DeviceID:           deviceID,
-					SystemID:           s,
-					CoreName:           core.ID,
-					BatteryTemplate:    path.Join(l.saves, dir, "{stem}{ext}"),
-					StateTemplate:      path.Join(stateBase, dir, "{stem}.state{slot}"),
-					StateThumbTemplate: path.Join(stateBase, dir, "{stem}.state{slot}.png"),
-					BatteryExt:         ext,
-					Companions:         strings.Join(comps, "; "),
-					Priority:           nsave + nstate,
-				})
+				ads = append(ads, db.Adapter{DeviceID: deviceID, SystemID: s, CoreName: c.ID, BatteryExt: ext, Priority: nsave + nstate,
+					BatteryTemplate:    join("saves/{stem}{ext}"),
+					StateTemplate:      join("states/{crc32}/ss{slotn}"),
+					StateThumbTemplate: join("states/{crc32}/ss{slotn}.png")})
+			}
+			continue // a Pokedaisy folder is not also read as a RetroArch one
+		}
+		for _, l0 := range layouts {
+			l := layout{l0.name, join(l0.saves), join(l0.states)}
+			var saveDirs, stateDirs []string
+			if existsExact(root, l.saves) {
+				saveDirs = listDirs(filepath.Join(root, filepath.FromSlash(l.saves)))
+			}
+			if existsExact(root, l.states) {
+				stateDirs = listDirs(filepath.Join(root, filepath.FromSlash(l.states)))
+			}
+			if len(saveDirs) == 0 && len(stateDirs) == 0 {
+				continue
+			}
+			addLayout(join(l.name))
+			for _, base := range []string{l.saves, l.states} {
+				if n := countFiles(filepath.Join(root, filepath.FromSlash(base)), func(n string) bool {
+					return saveExts[strings.ToLower(path.Ext(n))] || (strings.Contains(n, ".state") && !strings.HasSuffix(strings.ToLower(n), ".png"))
+				}); n > 0 {
+					dl.Unknown = append(dl.Unknown, fmt.Sprintf("%s/ (%d file(s) not in a core folder; system unknown)", base, n))
+				}
+			}
+			names := map[string]bool{}
+			for _, n := range append(saveDirs, stateDirs...) {
+				names[n] = true
+			}
+			var sorted []string
+			for n := range names {
+				sorted = append(sorted, n)
+			}
+			sort.Strings(sorted)
+			for _, dir := range sorted {
+				saveDir := filepath.Join(root, filepath.FromSlash(l.saves), dir)
+				stateDir := filepath.Join(root, filepath.FromSlash(l.states), dir)
+				ext, nsave := dominantExt(saveDir)
+				isState := func(n string) bool {
+					return strings.Contains(n, ".state") && !strings.HasSuffix(strings.ToLower(n), ".png")
+				}
+				nstate := countFiles(stateDir, isState)
+				stateBase := l.states
+				if inSaves := countFiles(saveDir, isState); nstate == 0 && inSaves > 0 {
+					stateBase, nstate = l.saves, inSaves // this frontend keeps states next to its saves
+				}
+				if dir == "pokedaisy-backups" {
+					continue // Pokedaisy's own dated backups; never synced
+				}
+				core, ok := catalog.Lookup(dir)
+				if !ok {
+					if nsave > 0 || nstate > 0 {
+						dl.Unknown = append(dl.Unknown, path.Join(l.saves, dir))
+					}
+					continue
+				}
+				if nsave == 0 && nstate == 0 {
+					continue
+				}
+				f := Folder{Path: path.Join(l.saves, dir), Core: core.ID, Systems: core.Systems, Ext: ext, Saves: nsave + nstate}
+				dl.Folders = append(dl.Folders, f)
+				var comps []string
+				if core.Companions != "" {
+					cs, _ := adapter.ParseCompanions(core.Companions)
+					for _, c := range cs {
+						comps = append(comps, c.Name+"="+path.Join(l.saves, dir, c.Template))
+					}
+				}
+				for _, s := range core.Systems {
+					sysSet[s] = true
+					ads = append(ads, db.Adapter{
+						DeviceID:           deviceID,
+						SystemID:           s,
+						CoreName:           core.ID,
+						BatteryTemplate:    path.Join(l.saves, dir, "{stem}{ext}"),
+						StateTemplate:      path.Join(stateBase, dir, "{stem}.state{slot}"),
+						StateThumbTemplate: path.Join(stateBase, dir, "{stem}.state{slot}.png"),
+						BatteryExt:         ext,
+						Companions:         strings.Join(comps, "; "),
+						Priority:           nsave + nstate,
+					})
+				}
 			}
 		}
 	}
@@ -448,6 +533,43 @@ func existsExact(root, rel string) bool {
 		cur = filepath.Join(cur, seg)
 	}
 	return true
+}
+
+var crcDirRe = regexp.MustCompile(`^[0-9A-Fa-f]{8}$`)
+
+// isPokedaisy recognises a Pokedaisy data folder: saves/ holding save files
+// directly (no core subfolders other than pokedaisy-backups) plus either a
+// pokedaisy-backups folder or a states/ folder of ROM-CRC32 subfolders.
+func isPokedaisy(root, app string) bool {
+	j := func(rel string) string {
+		if app == "" {
+			return rel
+		}
+		return path.Join(app, rel)
+	}
+	if !existsExact(root, j("saves")) {
+		return false
+	}
+	saves := filepath.Join(root, filepath.FromSlash(j("saves")))
+	for _, d := range listDirs(saves) {
+		if d != "pokedaisy-backups" {
+			return false
+		}
+	}
+	if existsExact(root, j("saves/pokedaisy-backups")) {
+		return true
+	}
+	return existsExact(root, j("states")) && countStateDirs(filepath.Join(root, filepath.FromSlash(j("states")))) > 0
+}
+
+func countStateDirs(p string) int {
+	n := 0
+	for _, d := range listDirs(p) {
+		if crcDirRe.MatchString(d) {
+			n++
+		}
+	}
+	return n
 }
 
 func listDirs(p string) []string {

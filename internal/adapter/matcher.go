@@ -21,6 +21,7 @@ type Match struct {
 	Adapter      db.Adapter
 	Kind         string // battery | state | thumb
 	Stem         string
+	CRC          string // ROM CRC32 when the template is keyed by it
 	Slot         int
 	Part         string // companion part name ("" for the main battery save / states)
 	ConflictCopy bool   // path is a Syncthing *.sync-conflict-* copy
@@ -49,7 +50,12 @@ func (m Match) CoreName() string {
 
 // StateRel renders the paired state path for a thumbnail match (or the path itself for states).
 func (m Match) StateRel() (string, error) {
-	return Render(m.Adapter.StateTemplate, m.Adapter.BatteryExt, m.Adapter.CoreName, m.Stem, m.Slot)
+	return m.Render(m.Adapter.StateTemplate)
+}
+
+// Render renders another template of the same adapter with this match's values.
+func (m Match) Render(tmpl string) (string, error) {
+	return RenderVars(tmpl, Vars{Ext: m.Adapter.BatteryExt, Core: m.Adapter.CoreName, Stem: m.Stem, CRC: m.CRC, Slot: m.Slot})
 }
 
 type compiled struct {
@@ -157,7 +163,7 @@ func (m *Matcher) MatchAll(rel string) []Match {
 			if !ok {
 				return false
 			}
-			out = append(out, Match{Adapter: c.a, Kind: kind, Stem: f.Stem, Slot: f.Slot, ConflictCopy: isConflict, OriginalRel: orig})
+			out = append(out, Match{Adapter: c.a, Kind: kind, Stem: f.Stem, CRC: f.CRC, Slot: f.Slot, ConflictCopy: isConflict, OriginalRel: orig})
 			return true
 		}
 		if try(c.thumb, KindThumb) || try(c.state, KindState) {
@@ -168,7 +174,7 @@ func (m *Matcher) MatchAll(rel string) []Match {
 		matchedPart := false
 		for _, p := range c.parts {
 			if f, ok := p.t.Match(orig); ok {
-				out = append(out, Match{Adapter: c.a, Kind: KindBattery, Part: p.name, Stem: f.Stem, Slot: db.SlotBattery, ConflictCopy: isConflict, OriginalRel: orig})
+				out = append(out, Match{Adapter: c.a, Kind: KindBattery, Part: p.name, Stem: f.Stem, CRC: f.CRC, Slot: db.SlotBattery, ConflictCopy: isConflict, OriginalRel: orig})
 				matchedPart = true
 				break
 			}
