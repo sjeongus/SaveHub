@@ -3,7 +3,6 @@ package scan
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -160,27 +159,41 @@ func Run(ctx context.Context, store *db.Store, devicesDir string, st *syncthing.
 				r.Unmatched = append(r.Unmatched, d.ID+":"+rel)
 				return nil
 			}
-			mt := all[0]
+			res, err := engine.ResolveMatches(ctx, store.DB, all)
+			if err != nil {
+				return err
+			}
+			mt := res.Match
 			kind := mt.Kind
 			if mt.Part != "" {
 				kind = "companion:" + mt.Part
 			}
 			mf := MatchedFile{Device: d.ID, Path: rel, Kind: kind, System: mt.Adapter.SystemID, Core: mt.Adapter.CoreName,
 				Stem: mt.Stem, Slot: mt.Slot, Size: info.Size()}
-			if len(all) > 1 {
-				mf.Ambiguous = len(all)
+			if len(res.Systems) > 1 && !res.Found {
+				mf.System = strings.Join(res.Systems, "|")
 			}
 			if info.Size() == 0 {
 				r.ZeroByte = append(r.ZeroByte, d.ID+":"+rel)
 			}
-			if g, err := db.ResolveStem(ctx, store.DB, mt.Adapter.SystemID, mt.Stem); err == nil {
-				mf.GameID = g.ID
-				gameSet[g.ID] = true
-			} else if errors.Is(err, db.ErrNotFound) && mt.Kind != adapter.KindThumb {
-				k := mt.Adapter.SystemID + "\x00" + mt.Stem
+			if res.Ambiguous {
+				r.MigrationWarnings = append(r.MigrationWarnings, fmt.Sprintf("device %s: %s matches a registered game in several systems (%s); rename one game or remove an alias",
+					d.ID, rel, strings.Join(res.Systems, ", ")))
+			} else if res.Found {
+				mf.GameID = res.Game.ID
+				gameSet[res.Game.ID] = true
+			} else if mt.Kind != adapter.KindThumb {
+				sys := strings.Join(res.Systems, "|")
+				k := sys + "\x00" + mt.Stem
 				u := unknown[k]
 				if u == nil {
-					u = &UnknownStem{System: mt.Adapter.SystemID, Stem: mt.Stem, SuggestedGame: suggest(games, mt.Adapter.SystemID, mt.Stem)}
+					u = &UnknownStem{System: sys, Stem: mt.Stem}
+					for _, s := range res.Systems {
+						if g := suggest(games, s, mt.Stem); g != "" {
+							u.SuggestedGame = g
+							break
+						}
+					}
 					unknown[k] = u
 				}
 				if !contains(u.Devices, d.ID) {

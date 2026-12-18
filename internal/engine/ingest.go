@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"savehub/internal/adapter"
@@ -79,12 +80,13 @@ func (e *Engine) ingestDepth(ctx context.Context, device, rel string, depth int)
 		return OutIgnored, nil
 	}
 
-	mt, ok := m.Match(rel)
-	if !ok {
+	matches := m.MatchAll(rel)
+	if len(matches) == 0 {
 		e.recordUnmatched(ctx, db.Unmatched{DeviceID: device, RelPath: rel, Reason: "no_adapter_match"})
 		e.remember(device, rel, st)
 		return OutUnmatched, nil
 	}
+	mt := matches[0]
 	if mt.Kind == adapter.KindThumb {
 		if mt.ConflictCopy {
 			e.remember(device, rel, st)
@@ -97,14 +99,35 @@ func (e *Engine) ingestDepth(ctx context.Context, device, rel string, depth int)
 		return e.ingestDepth(ctx, device, srel, depth)
 	}
 
-	game, err := e.resolveGame(ctx, mt)
-	if errors.Is(err, errUnknownGame) {
-		e.recordUnmatched(ctx, db.Unmatched{DeviceID: device, RelPath: rel, SystemID: mt.Adapter.SystemID, Stem: mt.Stem, Reason: "unknown_game"})
+	res, err := ResolveMatches(ctx, e.store.DB, matches)
+	if err != nil {
+		return OutError, err
+	}
+	if res.Ambiguous {
+		e.log.Warn("filename matches a registered game in several systems; not syncing until resolved", "device", device, "path", rel, "systems", res.Systems)
+		e.recordUnmatched(ctx, db.Unmatched{DeviceID: device, RelPath: rel, SystemID: strings.Join(res.Systems, ","), Stem: mt.Stem, Reason: "ambiguous_system"})
 		e.remember(device, rel, st)
 		return OutUnknownGame, nil
 	}
-	if err != nil {
-		return OutError, err
+	var game db.Game
+	if res.Found {
+		mt, game = res.Match, res.Game
+	} else if len(res.Systems) > 1 {
+		// A shared core folder (e.g. Gambatte for gb + gbc): the system cannot be
+		// inferred from the path, so the game must be registered first.
+		e.recordUnmatched(ctx, db.Unmatched{DeviceID: device, RelPath: rel, SystemID: strings.Join(res.Systems, ","), Stem: mt.Stem, Reason: "unknown_game"})
+		e.remember(device, rel, st)
+		return OutUnknownGame, nil
+	} else {
+		game, err = e.resolveGame(ctx, mt)
+		if errors.Is(err, errUnknownGame) {
+			e.recordUnmatched(ctx, db.Unmatched{DeviceID: device, RelPath: rel, SystemID: mt.Adapter.SystemID, Stem: mt.Stem, Reason: "unknown_game"})
+			e.remember(device, rel, st)
+			return OutUnknownGame, nil
+		}
+		if err != nil {
+			return OutError, err
+		}
 	}
 
 	data, err := os.ReadFile(abs)

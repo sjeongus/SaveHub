@@ -338,14 +338,15 @@ func (e *Engine) purgeUnsubscribed(ctx context.Context, deviceID string) error {
 		}
 		rel, _ := filepath.Rel(root, p)
 		rel = filepath.ToSlash(rel)
-		mt, ok := m.Match(rel)
-		if !ok || mt.ConflictCopy || mt.Kind == adapter.KindThumb {
+		all := m.MatchAll(rel)
+		if len(all) == 0 || all[0].ConflictCopy || all[0].Kind == adapter.KindThumb {
 			return nil
 		}
-		g, err := db.ResolveStem(ctx, e.store.DB, mt.Adapter.SystemID, mt.Stem)
-		if err != nil {
+		res, err := ResolveMatches(ctx, e.store.DB, all)
+		if err != nil || !res.Found {
 			return nil
 		}
+		mt, g := res.Match, res.Game
 		pol := db.EffectivePolicy(subs, deviceID, g)
 		key := db.SaveKey{GameID: g.ID, SaveType: mt.SaveType(), CoreName: mt.CoreName(), Slot: mt.Slot}
 		if key.SaveType == db.SaveBattery {

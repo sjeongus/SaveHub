@@ -221,28 +221,34 @@ func (s *Server) upsertAdapter(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	a := req.Adapter
-	if req.Preset != "" {
-		p, err := adapter.FromPreset(req.Preset, a.DeviceID, a.SystemID, a.CoreName, req.CoreDir, a.BatteryExt)
+	// system_id may list several systems sharing one core folder ("gb,gbc").
+	var saved []db.Adapter
+	for _, system := range strings.Split(req.Adapter.SystemID, ",") {
+		a := req.Adapter
+		a.SystemID = strings.TrimSpace(system)
+		if req.Preset != "" {
+			p, err := adapter.FromPreset(req.Preset, a.DeviceID, a.SystemID, a.CoreName, req.CoreDir, a.BatteryExt)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+			p.CoreVersion, p.ConverterID, p.Companions = a.CoreVersion, a.ConverterID, expandCoreDir(a.Companions, req.CoreDir, a.CoreName)
+			a = p
+		}
+		if err := ValidateAdapter(a); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		id, err := db.UpsertAdapter(ctxOf(r), s.e.Store().DB, a)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		p.CoreVersion, p.ConverterID, p.Companions = a.CoreVersion, a.ConverterID, expandCoreDir(a.Companions, req.CoreDir, a.CoreName)
-		a = p
+		a.ID = id
+		saved = append(saved, a)
 	}
-	if err := ValidateAdapter(a); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	id, err := db.UpsertAdapter(ctxOf(r), s.e.Store().DB, a)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	a.ID = id
 	s.reload(r)
-	writeJSON(w, http.StatusOK, a)
+	writeJSON(w, http.StatusOK, saved)
 }
 
 // expandCoreDir substitutes {coredir} in companion templates (as presets do).

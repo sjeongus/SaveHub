@@ -656,3 +656,61 @@ func TestCompanionFiles(t *testing.T) {
 		t.Fatalf("revisions per part: %v", parts)
 	}
 }
+
+// SaveHub's view is per system. One core folder may serve several systems
+// (Gambatte: gb + gbc); each file's system comes from the game registry, and
+// pushes land in whichever folder the target device uses for that system.
+func TestSharedCoreFolderRoutesBySystem(t *testing.T) {
+	h := newHarness(t)
+	ads := []db.Adapter{
+		{DeviceID: "deck", SystemID: "gb", CoreName: "gambatte", BatteryExt: ".srm", BatteryTemplate: "saves/Gambatte/{stem}{ext}"},
+		{DeviceID: "deck", SystemID: "gbc", CoreName: "gambatte", BatteryExt: ".srm", BatteryTemplate: "saves/Gambatte/{stem}{ext}"},
+		{DeviceID: "muos", SystemID: "gb", CoreName: "gearboy", BatteryExt: ".srm", BatteryTemplate: "MUOS/save/file/Gearboy/{stem}{ext}"},
+		{DeviceID: "muos", SystemID: "gbc", CoreName: "sameboy", BatteryExt: ".srm", BatteryTemplate: "MUOS/save/file/SameBoy/{stem}{ext}"},
+	}
+	for _, a := range ads {
+		_, err := db.UpsertAdapter(h.ctx, h.e.store.DB, a)
+		must(t, err)
+	}
+	for _, dev := range []string{"deck", "muos"} {
+		for _, sys := range []string{"gb", "gbc"} {
+			must(t, db.SetSubscription(h.ctx, h.e.store.DB, db.Subscription{DeviceID: dev, SystemID: sys, SyncBattery: true, Mode: "include"}))
+		}
+	}
+	must(t, db.InsertGame(h.ctx, h.e.store.DB, db.Game{ID: "gb/pokemon_red", SystemID: "gb", CanonicalStem: "Pokemon Red"}))
+	must(t, db.InsertGame(h.ctx, h.e.store.DB, db.Game{ID: "gbc/pokemon_crystal", SystemID: "gbc", CanonicalStem: "Pokemon Crystal"}))
+	must(t, h.e.Reload(h.ctx))
+
+	h.write("deck", "saves/Gambatte/Pokemon Red.srm", []byte("red"))
+	h.write("deck", "saves/Gambatte/Pokemon Crystal.srm", []byte("crystal"))
+	h.ingest("deck", "saves/Gambatte/Pokemon Red.srm", OutPromoted)
+	h.ingest("deck", "saves/Gambatte/Pokemon Crystal.srm", OutPromoted)
+	if !bytes.Equal(h.read("muos", "MUOS/save/file/Gearboy/Pokemon Red.srm"), []byte("red")) {
+		t.Fatal("gb game should land in the device's gb folder (Gearboy)")
+	}
+	if !bytes.Equal(h.read("muos", "MUOS/save/file/SameBoy/Pokemon Crystal.srm"), []byte("crystal")) {
+		t.Fatal("gbc game should land in the device's gbc folder (SameBoy)")
+	}
+	if h.exists("muos", "MUOS/save/file/SameBoy/Pokemon Red.srm") || h.exists("muos", "MUOS/save/file/Gearboy/Pokemon Crystal.srm") {
+		t.Fatal("save landed in the other system's folder")
+	}
+
+	// Unknown name in a shared folder: never guessed, even with auto-create on.
+	h.write("deck", "saves/Gambatte/Mystery Hack.srm", []byte("x"))
+	h.ingest("deck", "saves/Gambatte/Mystery Hack.srm", OutUnknownGame)
+	um, _ := db.ListUnmatched(h.ctx, h.e.store.DB)
+	found := false
+	for _, u := range um {
+		if u.Stem == "Mystery Hack" && u.SystemID == "gb,gbc" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected unmatched entry listing gb,gbc: %+v", um)
+	}
+	// Same name registered in both systems: flagged, not synced.
+	must(t, db.InsertGame(h.ctx, h.e.store.DB, db.Game{ID: "gb/tetris", SystemID: "gb", CanonicalStem: "Tetris"}))
+	must(t, db.InsertGame(h.ctx, h.e.store.DB, db.Game{ID: "gbc/tetris", SystemID: "gbc", CanonicalStem: "Tetris"}))
+	h.write("deck", "saves/Gambatte/Tetris.srm", []byte("t"))
+	h.ingest("deck", "saves/Gambatte/Tetris.srm", OutUnknownGame)
+}

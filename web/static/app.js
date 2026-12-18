@@ -308,10 +308,15 @@ async function viewSetup(el) {
   else {
     html += `<div class="scroll"><table><thead><tr><th>Device</th><th>Reason</th><th>Path</th><th>Fix</th></tr></thead><tbody>`;
     for (const u of unmatched) {
+      const cands = (u.system_id || "").split(",").filter(Boolean);
       const fix =
-        u.reason === "unknown_game"
-          ? `<button class="small" data-newgame="${esc(u.system_id)}|${esc(u.stem)}">Create “${esc(u.stem)}”</button>
-             <select class="small" data-aliasfor="${esc(u.system_id)}|${esc(u.stem)}"><option value="">Alias to…</option>${gameOpts(u.system_id)}</select>`
+        u.reason === "unknown_game" || u.reason === "ambiguous_system"
+          ? cands
+              .map(
+                (sys) => `<button class="small" data-newgame="${esc(sys)}|${esc(u.stem)}">Create “${esc(u.stem)}”${cands.length > 1 ? ` as ${esc(sys)}` : ""}</button>`
+              )
+              .join(" ") +
+            ` <select class="small" data-aliasfor="${esc(cands[0] || "")}|${esc(u.stem)}"><option value="">Alias to…</option>${cands.map((c) => gameOpts(c)).join("")}</select>`
           : u.reason === "no_adapter_match"
           ? `<span class="muted">extend an adapter template</span>`
           : `<span class="muted">—</span>`;
@@ -348,7 +353,7 @@ async function viewSetup(el) {
   html += `</tbody></table></div>
     <form class="inline" id="fadapter" style="margin-top:12px">
       <label>Device<select name="device_id" required>${devOpts}</select></label>
-      <label>System<select name="system_id" required>${sysOpts}</select></label>
+      <label>System(s) <span class="muted">ctrl-click for a shared core folder</span><select name="system_id" multiple size="4" required>${sysOpts}</select></label>
       <label>Core name<input name="core_name" required placeholder="gpsp"></label>
       <label>Preset<select name="preset"><option value="">custom…</option>${presets.map((p) => `<option value="${esc(p.Name)}" title="${esc(p.Description)}">${esc(p.Name)}</option>`).join("")}</select></label>
       <label>Core dir (preset)<input name="core_dir" placeholder="gpSP"></label>
@@ -396,7 +401,9 @@ async function viewSetup(el) {
   $("#fadapter").addEventListener("submit", (e) => {
     e.preventDefault();
     guarded(async () => {
-      await api("POST", "/api/adapters", formObj(e.target));
+      const body = formObj(e.target);
+      body.system_id = new FormData(e.target).getAll("system_id").join(",");
+      await api("POST", "/api/adapters", body);
       toast("Adapter saved");
       route();
     });
@@ -433,8 +440,8 @@ async function viewSetup(el) {
     s.addEventListener("change", () =>
       guarded(async () => {
         if (!s.value) return;
-        const [system_id, alias_stem] = s.dataset.aliasfor.split("|");
-        await api("POST", "/api/aliases", { system_id, alias_stem, game_id: s.value });
+        const [, alias_stem] = s.dataset.aliasfor.split("|");
+        await api("POST", "/api/aliases", { alias_stem, game_id: s.value }); // system taken from the chosen game
         toast("Alias added; rescanning");
         setTimeout(route, 500);
       })

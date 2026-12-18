@@ -310,7 +310,7 @@ func addDevice(args []string) error {
 func addAdapter(args []string) error {
 	fs := flag.NewFlagSet("add-adapter", flag.ExitOnError)
 	dev := fs.String("device", "", "device id")
-	sys := fs.String("system", "", "system id (gba, snes, ps1, ...)")
+	sys := fs.String("system", "", "system id (gba, snes, ps1, ...); a core folder shared by several systems takes a list, e.g. gb,gbc")
 	core := fs.String("core", "", "core name (mgba, gpsp, ...)")
 	preset := fs.String("preset", "", "layout preset: "+strings.Join(adapter.PresetNames(), ", "))
 	coreDir := fs.String("core-dir", "", "on-disk core directory used by the preset (e.g. gpSP); default --core")
@@ -326,23 +326,9 @@ func addAdapter(args []string) error {
 		return nil
 	})
 	fs.Parse(args)
-	a := db.Adapter{DeviceID: *dev, SystemID: *sys, CoreName: *core, BatteryExt: *ext, BatteryTemplate: *battery,
-		StateTemplate: *state, StateThumbTemplate: *thumb}
-	if *preset != "" {
-		p, err := adapter.FromPreset(*preset, *dev, *sys, *core, *coreDir, *ext)
-		if err != nil {
-			return err
-		}
-		a = p
-	}
-	a.CoreVersion, a.ConverterID = *coreVersion, *converter
-	cd := *coreDir
-	if cd == "" {
-		cd = *core
-	}
-	a.Companions = strings.ReplaceAll(strings.Join(companions, "; "), "{coredir}", cd)
-	if err := api.ValidateAdapter(a); err != nil {
-		return err
+	systems := splitList(*sys)
+	if len(systems) == 0 {
+		return errors.New("--system is required")
 	}
 	cfg, _ := config.Load(false)
 	store, err := openStore(cfg)
@@ -350,14 +336,37 @@ func addAdapter(args []string) error {
 		return err
 	}
 	defer store.Close()
-	id, err := db.UpsertAdapter(context.Background(), store.DB, a)
-	if err != nil {
-		return err
+	for _, system := range systems {
+		a := db.Adapter{DeviceID: *dev, SystemID: system, CoreName: *core, BatteryExt: *ext, BatteryTemplate: *battery,
+			StateTemplate: *state, StateThumbTemplate: *thumb}
+		if *preset != "" {
+			p, err := adapter.FromPreset(*preset, *dev, system, *core, *coreDir, *ext)
+			if err != nil {
+				return err
+			}
+			a = p
+		}
+		a.CoreVersion, a.ConverterID = *coreVersion, *converter
+		cd := *coreDir
+		if cd == "" {
+			cd = *core
+		}
+		a.Companions = strings.ReplaceAll(strings.Join(companions, "; "), "{coredir}", cd)
+		if err := api.ValidateAdapter(a); err != nil {
+			return err
+		}
+		id, err := db.UpsertAdapter(context.Background(), store.DB, a)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("adapter %d: %s %s/%s\n  battery: %s\n  state:   %s\n  thumb:   %s\n", id, a.DeviceID, a.SystemID, a.CoreName,
+			a.BatteryTemplate, a.StateTemplate, a.StateThumbTemplate)
+		if a.Companions != "" {
+			fmt.Printf("  companions: %s\n", a.Companions)
+		}
 	}
-	fmt.Printf("adapter %d: %s %s/%s\n  battery: %s\n  state:   %s\n  thumb:   %s\n", id, a.DeviceID, a.SystemID, a.CoreName,
-		a.BatteryTemplate, a.StateTemplate, a.StateThumbTemplate)
-	if a.Companions != "" {
-		fmt.Printf("  companions: %s\n", a.Companions)
+	if len(systems) > 1 {
+		fmt.Printf("note: %s share one folder; each file's system is decided by which system has a registered game with that name\n", strings.Join(systems, ", "))
 	}
 	return nil
 }
