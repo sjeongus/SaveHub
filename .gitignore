@@ -4,9 +4,16 @@
 /syncthing-config/
 /savehub
 /savehub.exe
+/savehub.exe~
 .env
 *.db
 *.db-wal
 *.db-shm
 /web/dist/app/
 /web/ui/node_modules/
+/android/.gradle/
+/android/local.properties
+/android/build/
+/android/*/build/
+/android/.idea/
+*.iml

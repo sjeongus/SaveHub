@@ -1,12 +1,12 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { AnimatePresence, motion } from "motion/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ChevronRight, ArrowRightLeft, FolderSync, Gamepad2, Loader2, RefreshCw, Save, Layers3, Users, ShieldAlert, Clock3 } from "lucide-react";
-import { api, type DeviceDetail, type SystemCard } from "@/lib/api";
+import { ChevronRight, ArrowRightLeft, FolderSync, Gamepad2, Loader2, RefreshCw, Save, Layers3, Users, ShieldAlert, Clock3, Smartphone, Copy, Check, KeyRound, ChevronDown, Unlink, Folder } from "lucide-react";
+import { api, type CompanionCode, type DeviceDetail, type SystemCard } from "@/lib/api";
 import { stagger } from "@/lib/motion";
-import { cn } from "@/lib/utils";
+import { cn, timeAgo } from "@/lib/utils";
 import { Crumbs, PageHeader } from "@/components/layout";
 import { DeviceIcon } from "@/components/icons/devices";
 import { SystemTile } from "@/components/icons/systems";
@@ -189,6 +189,12 @@ function SplitDialog({ d, open, onOpenChange }: { d: DeviceDetail; open: boolean
                 <ShieldAlert className="size-4 shrink-0" /> {w}
               </div>
             ))}
+            <div className="flex gap-2 rounded-lg border border-primary/30 bg-primary/10 p-3 text-xs text-foreground">
+              <Smartphone className="mt-0.5 size-4 shrink-0 text-primary" />
+              <span>
+                On an Android handheld, you can skip the manual Syncthing steps above: pair the <b>SaveHub Companion</b> app after creating hub folders and apply the folder switch in one tap.
+              </span>
+            </div>
           </motion.div>
         )}
         <DialogFooter>
@@ -204,10 +210,285 @@ function SplitDialog({ d, open, onOpenChange }: { d: DeviceDetail; open: boolean
   );
 }
 
+function formatCountdown(expiresAt: number, nowSec: number): string {
+  const left = Math.max(0, expiresAt - nowSec);
+  const m = Math.floor(left / 60);
+  const s = left % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function CompanionDialog({ deviceId, deviceName, open, onOpenChange }: { deviceId: string; deviceName: string; open: boolean; onOpenChange: (v: boolean) => void }) {
+  const qc = useQueryClient();
+  const [issued, setIssued] = useState<CompanionCode | null>(null);
+  const [showRePairCode, setShowRePairCode] = useState(false);
+  const [showLog, setShowLog] = useState(false);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+
+  const statusQuery = useQuery({
+    queryKey: ["companion", deviceId],
+    queryFn: () => api.companionStatus(deviceId),
+    enabled: open,
+    refetchInterval: (q) => (!open ? false : q.state.data?.paired ? 15000 : 3000),
+  });
+
+  const genCode = useMutation({
+    mutationFn: () => api.companionCode(deviceId),
+    onSuccess: (res) => {
+      setIssued(res);
+      setNowSec(Math.floor(Date.now() / 1000));
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const unpair = useMutation({
+    mutationFn: () => api.companionUnpair(deviceId),
+    onSuccess: () => {
+      setIssued(null);
+      setShowRePairCode(false);
+      qc.invalidateQueries({ queryKey: ["companion", deviceId] });
+      qc.invalidateQueries({ queryKey: ["device", deviceId] });
+      qc.invalidateQueries({ queryKey: ["apps", deviceId] });
+      qc.invalidateQueries({ queryKey: ["overview"] });
+      toast.success("Companion unpaired");
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const paired = statusQuery.data?.paired ?? false;
+  const wasPaired = useRef<boolean | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      wasPaired.current = null;
+      setShowRePairCode(false);
+      return;
+    }
+    if (statusQuery.data) {
+      if (wasPaired.current === false && statusQuery.data.paired) {
+        toast.success(`${deviceName} companion paired`);
+        setShowRePairCode(false);
+        setIssued(null);
+        qc.invalidateQueries({ queryKey: ["device", deviceId] });
+        qc.invalidateQueries({ queryKey: ["apps", deviceId] });
+        qc.invalidateQueries({ queryKey: ["overview"] });
+      }
+      wasPaired.current = statusQuery.data.paired;
+    }
+  }, [open, statusQuery.data, deviceId, deviceName, qc]);
+
+  useEffect(() => {
+    if (open && statusQuery.data && !statusQuery.data.paired && !issued && !genCode.isPending && !genCode.isError) {
+      genCode.mutate();
+    }
+  }, [open, statusQuery.data, issued, genCode]);
+
+  useEffect(() => {
+    if (!open || !issued) return;
+    const t = setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
+    return () => clearInterval(t);
+  }, [open, issued]);
+
+  const copyText = (key: string, value: string, label: string) => {
+    navigator.clipboard?.writeText(value);
+    setCopiedField(key);
+    toast.success(`${label} copied`);
+    setTimeout(() => setCopiedField((prev) => (prev === key ? null : prev)), 1500);
+  };
+
+  const hubUrl = typeof window !== "undefined" ? window.location.origin : "";
+  const formattedCode = issued ? `${issued.code.slice(0, 3)} ${issued.code.slice(3)}` : "——— ———";
+  const expired = !!issued && issued.expires_at <= nowSec;
+  const st = statusQuery.data;
+  const localFolders = st?.report?.local_folders || [];
+  const logLines = st?.report?.log || [];
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Smartphone className="size-5 text-primary" />
+            {paired ? `${deviceName} companion` : `Pair ${deviceName}`}
+          </DialogTitle>
+          <DialogDescription>
+            {paired
+              ? "Connected Android companion app details, detected emulators, and Syncthing folder status."
+              : "Connect the SaveHub Companion Android app to configure this handheld's Syncthing folders in one tap."}
+          </DialogDescription>
+        </DialogHeader>
+
+        {statusQuery.isLoading ? (
+          <div className="space-y-3 py-4">
+            <Skeleton className="h-24 w-full" />
+            <Skeleton className="h-16 w-full" />
+          </div>
+        ) : (!paired || showRePairCode) ? (
+          <div className="space-y-4">
+            <div className="rounded-2xl border bg-muted/40 p-5 text-center">
+              <div className="text-xs font-medium uppercase tracking-wider text-muted-foreground">6-digit pairing code</div>
+              <button
+                type="button"
+                disabled={!issued}
+                onClick={() => issued && copyText("code", issued.code, "Pairing code")}
+                className="mt-2 inline-flex items-center gap-3 rounded-xl px-4 py-2 font-mono text-3xl font-bold tracking-[0.22em] transition hover:bg-accent"
+                title="Click to copy code"
+              >
+                {genCode.isPending ? <Loader2 className="size-6 animate-spin text-primary" /> : formattedCode}
+                {issued && (copiedField === "code" ? <Check className="size-5 text-success" /> : <Copy className="size-4 text-muted-foreground" />)}
+              </button>
+              <div className="mt-2 flex items-center justify-center gap-3 text-xs text-muted-foreground">
+                {issued ? (
+                  expired ? (
+                    <span className="text-destructive">Code expired — generate a new one</span>
+                  ) : (
+                    <span>Expires in {formatCountdown(issued.expires_at, nowSec)}</span>
+                  )
+                ) : (
+                  <span>Generating pairing code…</span>
+                )}
+                <Button variant="outline" size="sm" onClick={() => genCode.mutate()} disabled={genCode.isPending}>
+                  <RefreshCw className={cn("size-3.5", genCode.isPending && "animate-spin")} /> New code
+                </Button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-xl border bg-card/60 px-3.5 py-2.5 text-xs">
+              <div className="min-w-0">
+                <div className="text-muted-foreground">Hub URL</div>
+                <div className="truncate font-mono font-medium text-foreground">{hubUrl}</div>
+              </div>
+              <Button variant="ghost" size="sm" onClick={() => copyText("url", hubUrl, "Hub URL")}>
+                {copiedField === "url" ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />} Copy
+              </Button>
+            </div>
+
+            <ol className="space-y-2 text-sm text-muted-foreground">
+              <li className="flex gap-2.5">
+                <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">1</span>
+                <span>Open <b>SaveHub Companion</b> on your Android handheld and enter the Hub URL above.</span>
+              </li>
+              <li className="flex gap-2.5">
+                <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">2</span>
+                <span>Type the 6-digit code and tap <b>Pair this device</b>. This window updates automatically once paired.</span>
+              </li>
+              <li className="flex gap-2.5">
+                <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">3</span>
+                <span>Connect Syncthing-Fork&apos;s local API key in the app to review and apply your save folders in one tap.</span>
+              </li>
+            </ol>
+
+            {paired && (
+              <div className="flex justify-end">
+                <Button variant="ghost" size="sm" onClick={() => setShowRePairCode(false)}>
+                  Back to paired status
+                </Button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-3 rounded-2xl border bg-muted/30 p-4">
+              <Badge variant="success">Paired</Badge>
+              <Badge variant={st?.sync_mode === "direct" ? "default" : "secondary"}>
+                {st?.sync_mode === "direct" ? "Direct sync" : "Syncthing-Fork"}
+              </Badge>
+              <div className="min-w-0 flex-1">
+                <div className="font-medium">{st?.model || "Android handheld"}</div>
+                <div className="text-xs text-muted-foreground">
+                  {st?.os_version ? `Android ${st.os_version}` : "Android"}
+                  {st?.syncthing_id ? ` · Syncthing ${st.syncthing_id.slice(0, 7)}` : ""}
+                  {st?.last_seen ? ` · Last seen ${timeAgo(st.last_seen)}` : ""}
+                </div>
+              </div>
+            </div>
+
+            {st && st.installed_apps.length > 0 && (
+              <div>
+                <div className="mb-1.5 text-xs font-medium text-muted-foreground">Detected emulators on handheld</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {st.installed_apps.map((app) => (
+                    <Badge key={app} variant="secondary">
+                      {app}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {localFolders.length > 0 && (
+              <div>
+                <div className="mb-1.5 text-xs font-medium text-muted-foreground">Reported Syncthing folders ({localFolders.length})</div>
+                <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-xl border bg-card/50 p-2.5">
+                  {localFolders.map((f, idx) => (
+                    <div key={`${f.id}-${idx}`} className="flex items-start gap-2 rounded-lg bg-muted/40 px-2.5 py-1.5 text-xs">
+                      <Folder className="mt-0.5 size-3.5 shrink-0 text-primary" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 font-medium">
+                          <span className="truncate">{f.label || f.id}</span>
+                          {f.state && <Badge variant="outline" className="text-[10px]">{f.state}</Badge>}
+                        </div>
+                        {f.path && <div className="truncate font-mono text-[11px] text-muted-foreground">{f.path}</div>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {logLines.length > 0 && (
+              <div className="rounded-xl border">
+                <button
+                  type="button"
+                  onClick={() => setShowLog(!showLog)}
+                  className="flex w-full items-center justify-between px-3.5 py-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+                >
+                  <span>Recent companion log ({logLines.length})</span>
+                  <ChevronDown className={cn("size-4 transition", showLog && "rotate-180")} />
+                </button>
+                {showLog && (
+                  <div className="max-h-40 overflow-y-auto border-t bg-muted/20 p-3 font-mono text-[11px] text-muted-foreground">
+                    {logLines.map((line, i) => (
+                      <div key={i}>{line}</div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setShowRePairCode(true);
+                  genCode.mutate();
+                }}
+              >
+                <KeyRound className="size-3.5" /> Generate new pairing code
+              </Button>
+              <Button variant="destructive" size="sm" onClick={() => unpair.mutate()} disabled={unpair.isPending}>
+                {unpair.isPending ? <Loader2 className="animate-spin" /> : <Unlink className="size-3.5" />} Unpair
+              </Button>
+            </div>
+          </div>
+        )}
+
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            Close
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function DevicePage() {
   const { id = "" } = useParams();
   const qc = useQueryClient();
   const [splitOpen, setSplitOpen] = useState(false);
+  const [companionOpen, setCompanionOpen] = useState(false);
   const { data, isLoading } = useQuery({ queryKey: ["device", id], queryFn: () => api.device(id), refetchInterval: 15000 });
   const rescan = useMutation({
     mutationFn: () => api.rescan(id),
@@ -256,6 +537,10 @@ export function DevicePage() {
               <Badge variant="secondary">
                 <Users /> Shared folder · {(data.member_names || []).join(", ")}
               </Badge>
+            ) : data.companion?.paired && data.companion.sync_mode === "direct" ? (
+              <Badge variant="secondary">
+                <Smartphone /> Direct sync
+              </Badge>
             ) : (
               <Badge variant="secondary">{(d.folders || []).length} Syncthing folder{(d.folders || []).length === 1 ? "" : "s"}</Badge>
             )}
@@ -272,6 +557,13 @@ export function DevicePage() {
         }
         actions={
           <>
+            {d.kind !== "shared" && (
+              <Button variant={data.companion?.paired ? "outline" : "default"} onClick={() => setCompanionOpen(true)}>
+                {data.companion?.paired && <span className="size-2 rounded-full bg-success" />}
+                <Smartphone className="size-4" />
+                {data.companion?.paired ? `Companion · ${data.companion.model || "Android"}` : "Pair Android app"}
+              </Button>
+            )}
             {d.kind === "shared" && (
               <Button variant="outline" onClick={() => setSplitOpen(true)}>
                 <ArrowRightLeft /> Move a device out
@@ -315,6 +607,7 @@ export function DevicePage() {
         </TabsContent>
       </Tabs>
       <SplitDialog d={data} open={splitOpen} onOpenChange={setSplitOpen} />
+      <CompanionDialog deviceId={d.id} deviceName={d.display_name} open={companionOpen} onOpenChange={setCompanionOpen} />
     </>
   );
 }

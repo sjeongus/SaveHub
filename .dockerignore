@@ -7,3 +7,7 @@ syncthing-config
 *.db*
 web/ui/node_modules
 web/dist/app
+android
+savehub
+savehub.exe
+savehub.exe~

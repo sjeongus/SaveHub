@@ -974,6 +974,14 @@ func SetDeviceOS(ctx context.Context, q DBTX, id, osName string) error {
 	return err
 }
 
+// IsCompanionDirectSync reports whether device id has a paired companion set
+// to direct HTTP sync (where SaveHub routes saves directly without Syncthing).
+func IsCompanionDirectSync(ctx context.Context, q DBTX, deviceID string) bool {
+	var mode string
+	err := q.QueryRowContext(ctx, `SELECT sync_mode FROM companions WHERE device_id=?`, deviceID).Scan(&mode)
+	return err == nil && mode == "direct"
+}
+
 func SetDeviceLook(ctx context.Context, q DBTX, id, name, icon string) error {
 	if name != "" {
 		if _, err := q.ExecContext(ctx, `UPDATE devices SET display_name=? WHERE id=?`, name, id); err != nil {

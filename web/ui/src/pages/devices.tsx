@@ -2,7 +2,7 @@ import { Link } from "react-router";
 import { motion } from "motion/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Check, Clock, Gamepad2, Pencil, Plus, Radio, Users, AlertTriangle, Layers } from "lucide-react";
+import { Check, Clock, Gamepad2, Pencil, Plus, Radio, Smartphone, Users, AlertTriangle, Layers } from "lucide-react";
 import { api, type DeviceCard, type Peer } from "@/lib/api";
 import { stagger } from "@/lib/motion";
 import { timeAgo, cn } from "@/lib/utils";
@@ -81,7 +81,14 @@ function DeviceTile({ d }: { d: DeviceCard }) {
             <div className="truncate text-base font-semibold">{d.display_name}</div>
             <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
               {d.kind === "shared" ? <Users className="size-3.5" /> : <Radio className="size-3.5" />}
-              {statusLabel}
+              <span>{statusLabel}</span>
+              {d.companion_paired && (
+                <Tooltip content="Android companion paired">
+                  <span className="inline-flex items-center gap-1 rounded-md bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                    <Smartphone className="size-3" /> App
+                  </span>
+                </Tooltip>
+              )}
             </div>
             {d.apps.length > 0 && (
               <div className="mt-2 flex flex-wrap gap-1">

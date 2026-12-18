@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"savehub/internal/catalog"
+	"savehub/internal/companion"
 	"savehub/internal/db"
 )
 
@@ -47,15 +48,16 @@ func GuessIcon(d db.Device) string {
 
 type deviceCard struct {
 	db.Device
-	Icon        string   `json:"icon"`
-	Systems     []string `json:"systems"`
-	Games       int      `json:"games"`
-	LastSync    int64    `json:"last_sync"`
-	Deferred    string   `json:"deferred,omitempty"`
-	Disabled    string   `json:"disabled,omitempty"`
-	MemberNames []string `json:"member_names,omitempty"`
-	Connected   *bool    `json:"connected,omitempty"`
-	Apps        []string `json:"apps"` // apps configured on the device (RetroArch, Pokedaisy, …)
+	Icon            string   `json:"icon"`
+	Systems         []string `json:"systems"`
+	Games           int      `json:"games"`
+	LastSync        int64    `json:"last_sync"`
+	Deferred        string   `json:"deferred,omitempty"`
+	Disabled        string   `json:"disabled,omitempty"`
+	MemberNames     []string `json:"member_names,omitempty"`
+	Connected       *bool    `json:"connected,omitempty"`
+	CompanionPaired bool     `json:"companion_paired,omitempty"`
+	Apps            []string `json:"apps"` // apps configured on the device (RetroArch, Pokedaisy, …)
 }
 
 type syncthingPeer struct {
@@ -103,10 +105,11 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	adoptedPeers := map[string]bool{}
+	paired := companion.PairedDeviceIDs(ctx, q)
 	cards := []deviceCard{}
 	for _, d := range devs {
 		c := deviceCard{Device: d, Icon: GuessIcon(d), Games: len(gamesByDev[d.ID]), LastSync: last[d.ID],
-			Deferred: deferred[d.ID], Disabled: disabled[d.ID], Systems: []string{}, Apps: appsByDev[d.ID]}
+			Deferred: deferred[d.ID], Disabled: disabled[d.ID], Systems: []string{}, CompanionPaired: paired[d.ID], Apps: appsByDev[d.ID]}
 		if c.Apps == nil {
 			c.Apps = []string{}
 		}
@@ -328,6 +331,7 @@ func (s *Server) deviceDetail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"device": d, "icon": GuessIcon(d), "systems": cards, "adapters": adapterViews, "member_names": members, "apps": fam,
 		"deferred": s.e.Deferred()[id], "disabled": s.e.Disabled()[id],
+		"companion": companion.GetStatus(ctx, q, id),
 	})
 }
 

@@ -267,6 +267,23 @@ Register an implementation from `init()` and reference converters from `device_a
 * `unmatched_paths` and `device_game_stems`.
 * Indexes, and the system seed list.
 
+## Android Companion App
+
+The Android companion (`android/`) runs on Android handhelds (Android 8+ through Android 15 and 16) and supports **two sync modes** — switchable anytime under **Settings → Sync method**:
+
+- **Syncthing-Fork (default when installed):** Automates the on-device Syncthing setup that stock Syncthing cannot do on its own while Syncthing-Fork keeps saves synced continuously in the background.
+- **Direct Sync (automatic fallback when Syncthing-Fork is absent):** Transfers saves straight between Android's Storage Access Framework (`OpenDocumentTree`) folders and SaveHub over HTTP (`/api/companion/files`, `/api/companion/file`) with zero-overwrite `.sync-conflict-...-ANDROID` protection — no Syncthing app required.
+
+1. **Pair:** In the SaveHub Web UI, open your device page and click **Pair Android app** to generate a 6-digit pairing code. Enter your SaveHub URL and code in the companion app.
+2. **Choose your sync mode:**
+   - **Syncthing-Fork:** Grant **Allow management of all files** in Android App Settings (required on Android 15/16 for `/storage/emulated/0/...`), copy the API Key from **Settings → Web GUI** into the companion app's **Settings** tab (Auto protocol handles Syncthing-Fork's local self-signed HTTPS automatically), review folder paths in **Folders**, and tap **Apply changes**. When migrating off a shared folder, the companion leaves the old Syncthing folder config first and attaches the new folder at the exact same storage directory without deleting any files.
+   - **Direct Sync:** Switch to **Direct Sync** (or let the companion select it automatically when Syncthing-Fork isn't installed), tap **Grant access** on each suggested save folder in **Folders** using Android's folder picker, and tap **Sync now**.
+
+```sh
+cd android
+./gradlew :core:test :app:assembleDebug
+```
+
 ## Development
 
 ```sh

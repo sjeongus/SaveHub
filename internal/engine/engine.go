@@ -105,6 +105,9 @@ func (e *Engine) ready(ctx context.Context, d db.Device, rel string) (bool, stri
 	if e.Ready == nil {
 		return true, ""
 	}
+	if e.store != nil && db.IsCompanionDirectSync(ctx, e.store.DB, d.ID) {
+		return true, ""
+	}
 	f, ok := e.folderFor(d.ID, rel)
 	if !ok {
 		if len(e.foldersOf(d.ID)) == 0 {

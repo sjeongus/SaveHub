@@ -22,8 +22,32 @@ export type DeviceCard = Device & {
   disabled?: string;
   member_names?: string[];
   connected?: boolean;
+  companion_paired?: boolean;
   apps: string[];
 };
+
+export type CompanionReport = {
+  installed_packages?: string[];
+  local_folders?: { id: string; label?: string; path?: string; state?: string }[];
+  log?: string[];
+  model?: string;
+  os_version?: string;
+  sync_mode?: "syncthing" | "direct";
+};
+
+export type CompanionStatus = {
+  paired: boolean;
+  model?: string;
+  os_version?: string;
+  syncthing_id?: string;
+  sync_mode?: "syncthing" | "direct";
+  last_seen?: number;
+  installed_apps: string[];
+  installed_packages?: string[];
+  report?: CompanionReport;
+};
+
+export type CompanionCode = { code: string; expires_at: number };
 
 export type Peer = { id: string; name: string; connected: boolean; adopted: boolean };
 
@@ -68,6 +92,7 @@ export type DeviceApps = {
   systems: { id: string; display_name: string }[];
   folders: DeviceFolder[] | null;
   manual_adapters: { id: number; system_id: string; core_name: string; battery_template: string }[];
+  companion?: CompanionStatus;
 };
 
 export type DeviceDetail = {
@@ -79,6 +104,7 @@ export type DeviceDetail = {
   apps: string[];
   deferred?: string;
   disabled?: string;
+  companion?: CompanionStatus;
 };
 
 export type Game = { id: string; system_id: string; canonical_stem: string; cover_url?: string; aliases?: string[]; rom_crc32?: string };
@@ -198,6 +224,9 @@ export const api = {
   split: (group: string, member: string, apply: boolean) => call<{ plan: SplitPlan; applied: boolean }>("POST", "/api/split", { group, member, apply }),
   splits: () => call<SplitJob[]>("GET", "/api/splits"),
   rescan: (device_id?: string) => call<{ queued: number | string }>("POST", "/api/rescan", { device_id, force: true }),
+  companionCode: (id: string) => call<CompanionCode>("POST", `/api/devices/${encodeURIComponent(id)}/companion/code`),
+  companionStatus: (id: string) => call<CompanionStatus>("GET", `/api/devices/${encodeURIComponent(id)}/companion`),
+  companionUnpair: (id: string) => call<{ ok: boolean }>("DELETE", `/api/devices/${encodeURIComponent(id)}/companion`),
 };
 
 export type DiscoverReport = {

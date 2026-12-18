@@ -1,0 +1,213 @@
+package companion
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"savehub/internal/adapter"
+	"savehub/internal/vault"
+)
+
+// SyncFileInfo describes one save file present in a device's folder on the hub.
+type SyncFileInfo struct {
+	RelPath string `json:"rel_path"`
+	SHA256  string `json:"sha256"`
+	Size    int64  `json:"size"`
+	Mtime   int64  `json:"mtime"`
+}
+
+// UploadResult describes how WriteDirectUpload stored an incoming file.
+type UploadResult struct {
+	WrittenRel string
+	SHA256     string
+	HubSHA256  string
+	Unchanged  bool
+	Conflict   bool
+}
+
+// CleanDirectRelPath validates and normalizes a device-relative slash path.
+func CleanDirectRelPath(raw string) (string, error) {
+	s := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	if s == "" || strings.ContainsRune(s, 0) {
+		return "", errors.New("path is required")
+	}
+	if strings.HasPrefix(s, "/") || (len(s) >= 2 && s[1] == ':') {
+		return "", fmt.Errorf("path %q must be relative", raw)
+	}
+	for _, seg := range strings.Split(s, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("invalid path %q", raw)
+		}
+	}
+	clean := path.Clean(s)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("invalid path %q", raw)
+	}
+	if adapter.IsIgnored(clean) {
+		return "", fmt.Errorf("ignored path %q", raw)
+	}
+	if _, isConflict := adapter.StripSyncConflict(clean); isConflict {
+		return "", fmt.Errorf("conflict copy path %q cannot be uploaded directly", raw)
+	}
+	return clean, nil
+}
+
+// ListDeviceFiles walks a device root directory and hashes all non-ignored save files.
+func ListDeviceFiles(root string) ([]SyncFileInfo, error) {
+	out := []SyncFileInfo{}
+	if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	} else if err != nil {
+		return nil, err
+	}
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if p == root {
+				return err
+			}
+			return nil
+		}
+		rel, rerr := filepath.Rel(root, p)
+		if rerr != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if rel != "." && adapter.IsIgnored(rel) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if adapter.IsIgnored(rel) {
+			return nil
+		}
+		if _, isConflict := adapter.StripSyncConflict(rel); isConflict {
+			return nil
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			return nil
+		}
+		sha, size, herr := vault.HashFile(p)
+		if herr != nil {
+			return nil
+		}
+		out = append(out, SyncFileInfo{
+			RelPath: rel,
+			SHA256:  sha,
+			Size:    size,
+			Mtime:   info.ModTime().Unix(),
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].RelPath < out[j].RelPath })
+	return out, nil
+}
+
+// WriteDirectUpload writes an uploaded save atomically inside root. If root
+// already holds a different revision and baseSHA does not match it, the upload
+// is written as a .sync-conflict-*-ANDROID sibling so neither copy is lost.
+func WriteDirectUpload(root, rel string, data []byte, mtime int64, baseSHA string) (UploadResult, error) {
+	if len(data) == 0 {
+		return UploadResult{}, errors.New("empty 0-byte upload rejected")
+	}
+	clean, err := CleanDirectRelPath(rel)
+	if err != nil {
+		return UploadResult{}, err
+	}
+	abs, err := vault.SafeJoin(root, clean)
+	if err != nil {
+		return UploadResult{}, err
+	}
+	incomingSHA := vault.HashBytes(data)
+
+	var existingSHA string
+	if _, err := os.Stat(abs); err == nil {
+		sha, _, herr := vault.HashFile(abs)
+		if herr != nil {
+			return UploadResult{}, herr
+		}
+		existingSHA = sha
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return UploadResult{}, err
+	}
+
+	if existingSHA == incomingSHA {
+		return UploadResult{
+			WrittenRel: clean,
+			SHA256:     incomingSHA,
+			HubSHA256:  existingSHA,
+			Unchanged:  true,
+		}, nil
+	}
+
+	if existingSHA != "" && !strings.EqualFold(strings.TrimSpace(baseSHA), existingSHA) {
+		conflictRel, conflictAbs, err := nextConflictPath(root, clean)
+		if err != nil {
+			return UploadResult{}, err
+		}
+		if err := vault.WriteAtomic(conflictAbs, data, ".savehub-stage-"); err != nil {
+			return UploadResult{}, err
+		}
+		if mtime > 0 {
+			t := time.Unix(mtime, 0)
+			_ = os.Chtimes(conflictAbs, t, t)
+		}
+		return UploadResult{
+			WrittenRel: conflictRel,
+			SHA256:     incomingSHA,
+			HubSHA256:  existingSHA,
+			Conflict:   true,
+		}, nil
+	}
+
+	if err := vault.WriteAtomic(abs, data, ".savehub-stage-"); err != nil {
+		return UploadResult{}, err
+	}
+	if mtime > 0 {
+		t := time.Unix(mtime, 0)
+		_ = os.Chtimes(abs, t, t)
+	}
+	return UploadResult{
+		WrittenRel: clean,
+		SHA256:     incomingSHA,
+		HubSHA256:  existingSHA,
+	}, nil
+}
+
+func nextConflictPath(root, cleanRel string) (string, string, error) {
+	dir := path.Dir(cleanRel)
+	base := path.Base(cleanRel)
+	ext := path.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	if stem == "" {
+		stem, ext = base, ""
+	}
+	now := time.Now().UTC()
+	for i := 0; i < 60; i++ {
+		ts := now.Add(time.Duration(i) * time.Second).Format("20060102-150405")
+		name := fmt.Sprintf("%s.sync-conflict-%s-ANDROID%s", stem, ts, ext)
+		rel := name
+		if dir != "." && dir != "" {
+			rel = path.Join(dir, name)
+		}
+		abs, err := vault.SafeJoin(root, rel)
+		if err != nil {
+			return "", "", err
+		}
+		if _, err := os.Stat(abs); errors.Is(err, os.ErrNotExist) {
+			return rel, abs, nil
+		}
+	}
+	return "", "", errors.New("could not allocate unique conflict filename")
+}

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AppWindow, FolderOpen, Loader2, Plus, Sparkles, Trash2, Undo2, Save, Info, Wand2, X } from "lucide-react";
+import { AppWindow, FolderOpen, Loader2, Plus, Smartphone, Sparkles, Trash2, Undo2, Save, Info, Wand2, X } from "lucide-react";
 import { api, type DeviceApps, type LayoutDef, type Profile, type ProfileCore } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { SystemIcon, systemColors } from "@/components/icons/systems";
@@ -279,11 +279,23 @@ export function AppsEditor({ device }: { device: string }) {
   const available = data.layouts.filter((l) => l.available);
   const unavailable = data.layouts.filter((l) => !l.available);
   const osName = data.oses.find((o) => o.id === data.os)?.name || "Unknown";
+  const companionLayouts = (data.companion?.installed_apps || [])
+    .filter((id) => !draft.some((p) => p.layout === id))
+    .map((id) => data.layouts.find((l) => l.id === id))
+    .filter((l): l is LayoutDef => !!l);
   return (
     <div className="space-y-5 pb-24">
       <div className="flex flex-wrap items-center gap-3 rounded-2xl border bg-card/60 p-4">
         <div className="min-w-0 flex-1">
-          <div className="text-sm font-medium">Operating system</div>
+          <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
+            Operating system
+            {data.companion?.paired && (
+              <Badge variant="secondary" className="gap-1 font-normal">
+                <Smartphone className="size-3 text-primary" />
+                Reported by companion · {[data.companion.model, data.companion.os_version ? `Android ${data.companion.os_version}` : ""].filter(Boolean).join(" (") + (data.companion.model && data.companion.os_version ? ")" : "")}
+              </Badge>
+            )}
+          </div>
           <div className="text-xs text-muted-foreground">
             Decides which apps SaveHub offers. {data.os_guessed && data.os && "Guessed from the device name."} Syncthing doesn't report it, so set it if it's wrong.
           </div>
@@ -295,6 +307,22 @@ export function AppsEditor({ device }: { device: string }) {
           options={[{ value: "unknown", label: "Unknown (show all)" }, ...data.oses.map((o) => ({ value: o.id, label: o.name }))]}
         />
       </div>
+
+      {companionLayouts.length > 0 && (
+        <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="flex flex-wrap items-center gap-3 rounded-2xl border border-primary/40 bg-primary/10 p-4 text-sm">
+          <Smartphone className="size-5 shrink-0 text-primary" />
+          <div className="min-w-0 flex-1">
+            Detected on this handheld: <b>{companionLayouts.map((l) => l.name).join(", ")}</b>. Add it to configure where its saves live.
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {companionLayouts.map((l) => (
+              <Button key={l.id} size="sm" variant="secondary" onClick={() => setDraft([...draft, newProfile(l)])}>
+                <Plus /> Add {l.name}
+              </Button>
+            ))}
+          </div>
+        </motion.div>
+      )}
 
       {data.staged_profiles && (
         <div className="flex items-center gap-2 rounded-xl border border-warning/40 bg-warning/10 px-4 py-2.5 text-sm text-warning">

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"savehub/internal/companion"
 	"savehub/internal/db"
 	"savehub/internal/discover"
 	"savehub/internal/profiles"
@@ -72,6 +73,7 @@ func (s *Server) deviceApps(w http.ResponseWriter, r *http.Request) {
 		"profiles": saved, "staged_profiles": staged, "suggestion": sugg.Profiles, "unknown_folders": sugg.Unknown,
 		"layouts": layouts, "catalog": profiles.Catalog(), "systems": systems,
 		"folders": d.Folders, "manual_adapters": manual,
+		"companion": companion.GetStatus(ctx, q, d.ID),
 	})
 }
 

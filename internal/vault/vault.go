@@ -170,6 +170,12 @@ func AtomicWrite(dst string, data []byte) error {
 	return writeAtomic(dst, data, ".syncthing.savehub-")
 }
 
+// WriteAtomic writes data to dst via a temp file using the given temp prefix
+// followed by fsync and rename.
+func WriteAtomic(dst string, data []byte, prefix string) error {
+	return writeAtomic(dst, data, prefix)
+}
+
 func writeAtomic(dst string, data []byte, prefix string) error {
 	dir, base := filepath.Split(dst)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
