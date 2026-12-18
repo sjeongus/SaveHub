@@ -206,20 +206,38 @@ function SwitchStep({ group, m }: { group: string; m: OnboardMember }) {
   const dev = m.new_device || "";
   const conn = useQuery({ queryKey: ["connection", dev], queryFn: () => api.connection(dev), enabled: !!dev, refetchInterval: 3000 });
   const plan = useQuery({ queryKey: ["split-plan", group, m.id, "moving"], queryFn: () => api.split(group, m.id, false), staleTime: Infinity, retry: false });
-  const [method, setMethod] = useState<"syncthing" | "app">("syncthing");
+  const qc = useQueryClient();
+  const apps = useQuery({ queryKey: ["apps", dev], queryFn: () => api.apps(dev), enabled: !!dev });
+  const markAndroid = useMutation({
+    mutationFn: () => api.saveApps(dev, { os: "android" }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["apps", dev] });
+      setMethod("app");
+    },
+  });
+  const [picked, setMethod] = useState<"syncthing" | "app" | null>(null);
   const [pairOpen, setPairOpen] = useState(false);
   const c = conn.data;
-  if (!c) return <Skeleton className="h-40" />;
+  if (!c || !apps.data) return <Skeleton className="h-40" />;
+  // The SaveHub app is Android-only: offer it when the device is (or looks like) Android.
+  const android = apps.data.os === "android" || c.companion.paired;
+  const method = picked ?? (android ? "app" : "syncthing");
   const oldLabel = (f: ConnFolder) => plan.data?.plan.folders.find((p) => p.new_folder_id === f.id)?.old_label || f.sub_path || "the shared folder";
   const accepted = c.folders.filter((f) => f.state === "accepted").length;
   const allAccepted = c.folders.length > 0 && accepted === c.folders.length;
 
   return (
     <div className="space-y-5 text-sm">
-      <div className="grid gap-3 sm:grid-cols-2">
-        <ChoiceCard selected={method === "syncthing"} onClick={() => setMethod("syncthing")} icon={<Network className="size-5" />} title="In Syncthing" hint={`A few taps in Syncthing on ${m.name}. Works on any device.`} />
-        <ChoiceCard selected={method === "app"} onClick={() => setMethod("app")} icon={<Smartphone className="size-5" />} title="With the SaveHub app" hint="Android only. The app makes the switch for you." />
-      </div>
+      {android ? (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <ChoiceCard selected={method === "app"} onClick={() => setMethod("app")} icon={<Smartphone className="size-5" />} title="With the SaveHub app" hint="The app makes the switch for you, in one tap." badge={<Badge>Easiest</Badge>} />
+          <ChoiceCard selected={method === "syncthing"} onClick={() => setMethod("syncthing")} icon={<Network className="size-5" />} title="In Syncthing" hint={`A few taps in Syncthing on ${m.name}.`} />
+        </div>
+      ) : (
+        <button className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" disabled={markAndroid.isPending} onClick={() => markAndroid.mutate()}>
+          {m.name} is an Android device? Use the SaveHub app instead
+        </button>
+      )}
 
       {method === "app" ? (
         <div className="space-y-3">
