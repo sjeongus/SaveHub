@@ -1,17 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AppWindow, ArrowRight, ExternalLink, FolderSync, Loader2, Network, PartyPopper, Smartphone, TriangleAlert, Users } from "lucide-react";
+import { AppWindow, ArrowRight, Cpu, ExternalLink, FolderSync, Loader2, Network, PartyPopper, Smartphone, TriangleAlert, Users } from "lucide-react";
 import { api, type ConnFolder, type Profile } from "@/lib/api";
-import { appDir, appDirTip, addHubSteps, installSyncthing } from "@/lib/guides";
+import { appDir, appDirTip, addHubSteps, installSyncthing, osChoices, osName } from "@/lib/guides";
 import { cn } from "@/lib/utils";
 import { Crumbs, PageHeader } from "@/components/layout";
 import { DeviceIcon } from "@/components/icons/devices";
 import { SystemIcon, systemColors } from "@/components/icons/systems";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ChoiceCard, CopyText, HubIdCard, LiveStatus, NextButton, WizardStep, type StepState } from "@/components/wizard";
 import { SyncMap } from "@/components/sync-map";
@@ -152,6 +151,10 @@ function AppsStep({ id, onDone }: { id: string; onDone: () => void }) {
     return [];
   }, [data]);
   const [picked, setPicked] = useState<string[] | null>(null);
+  const [params] = useSearchParams();
+  const nav = useNavigate();
+  const family = params.get("type") || "";
+  const [changingOS, setChangingOS] = useState(false);
   const sel = picked ?? initial;
   const setOS = useMutation({
     mutationFn: (os: string) => api.saveApps(id, { os }),
@@ -180,18 +183,42 @@ function AppsStep({ id, onDone }: { id: string; onDone: () => void }) {
     onError: (e: Error) => toast.error(e.message),
   });
   if (!data) return <Skeleton className="h-40" />;
+  const choices = osChoices[family] ?? osChoices.all;
+  // Ask which OS it runs until it's been confirmed (a name-based guess only preselects).
+  if (!data.os || data.os_guessed || changingOS) {
+    return (
+      <div className="space-y-4">
+        <div className="text-sm">What does it run? This decides which apps SaveHub offers and where it looks for saves.</div>
+        <div className={cn("grid gap-3", choices.length > 3 ? "sm:grid-cols-2" : "sm:grid-cols-3")}>
+          {choices.map((o) => (
+            <ChoiceCard
+              key={o.os}
+              selected={data.os === o.os}
+              onClick={() => setOS.mutate(o.os, { onSuccess: () => setChangingOS(false) })}
+              icon={<Cpu className="size-5" />}
+              title={o.label}
+              hint={o.hint || undefined}
+              badge={data.os_guessed && data.os === o.os ? <Badge variant="secondary">Likely</Badge> : undefined}
+            />
+          ))}
+        </div>
+        {family && (
+          <button className="text-xs text-muted-foreground underline-offset-2 hover:underline" onClick={() => nav({ search: "" })}>
+            Show every system
+          </button>
+        )}
+      </div>
+    );
+  }
   const avail = data.layouts.filter((l) => l.available);
   const same = JSON.stringify([...sel].sort()) === JSON.stringify(data.profiles.map((p) => p.layout).sort()) && data.profiles.length > 0;
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-3 text-sm">
-        <span className="text-muted-foreground">Device type</span>
-        <Select
-          className="w-52"
-          value={data.os || "unknown"}
-          onValueChange={(v) => setOS.mutate(v === "unknown" ? "" : v)}
-          options={[{ value: "unknown", label: "Not sure (show all apps)" }, ...data.oses.map((o) => ({ value: o.id, label: o.name }))]}
-        />
+      <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+        Runs {osName(data.os)}
+        <button className="text-xs underline-offset-2 hover:text-foreground hover:underline" onClick={() => setChangingOS(true)}>
+          Change
+        </button>
       </div>
       {data.suggestion.length > 0 && data.profiles.length === 0 && (
         <div className="rounded-xl border border-primary/40 bg-primary/10 p-3 text-sm">SaveHub already found saves from {data.suggestion.map((p) => data.layouts.find((l) => l.id === p.layout)?.name).join(" and ")} on this device and picked them for you.</div>

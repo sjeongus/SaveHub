@@ -2,15 +2,32 @@
 
 export type DeviceKind = { id: string; label: string; hint: string; os: string; icon: string };
 
+/** First question when adding a device: just the broad family. The exact OS is asked during setup. */
 export const deviceKinds: DeviceKind[] = [
-  { id: "android", label: "Android handheld", hint: "AYN Thor or Odin, Retroid, AYANEO Pocket, phones", os: "android", icon: "handheld" },
-  { id: "muos", label: "muOS handheld", hint: "Anbernic RG35XX, RG40XX and others running muOS", os: "muos", icon: "handheld" },
-  { id: "onion", label: "Miyoo Mini", hint: "Miyoo Mini / Mini Plus running OnionOS", os: "onion", icon: "handheld" },
-  { id: "steamos", label: "Steam Deck", hint: "SteamOS, including EmuDeck setups", os: "steamos", icon: "console" },
-  { id: "windows", label: "Windows PC", hint: "RetroArch on Windows", os: "windows", icon: "pc" },
-  { id: "macos", label: "Mac", hint: "RetroArch on macOS", os: "macos", icon: "pc" },
-  { id: "linux", label: "Linux", hint: "Desktop Linux and other Linux handhelds", os: "linux", icon: "pc" },
+  { id: "android", label: "Android handheld or phone", hint: "AYN Thor or Odin, Retroid, AYANEO Pocket, phones and tablets", os: "android", icon: "handheld" },
+  { id: "handheld", label: "Linux-based handheld", hint: "Anbernic, Miyoo, Steam Deck and other handhelds that don't run Android", os: "", icon: "handheld" },
+  { id: "pc", label: "Computer", hint: "Windows, Mac or Linux desktop or laptop", os: "", icon: "pc" },
 ];
+
+export type OSChoice = { os: string; label: string; hint: string };
+
+/** Second question, asked in device setup: which OS exactly, narrowed by the family picked above. */
+export const osChoices: Record<string, OSChoice[]> = {
+  handheld: [
+    { os: "muos", label: "muOS", hint: "Anbernic RG35XX, RG40XX and others" },
+    { os: "onion", label: "OnionOS", hint: "Miyoo Mini / Mini Plus" },
+    { os: "steamos", label: "SteamOS", hint: "Steam Deck, including EmuDeck setups" },
+    { os: "linux", label: "Something else", hint: "Knulli, ROCKNIX, Batocera and other Linux firmware" },
+  ],
+  pc: [
+    { os: "windows", label: "Windows", hint: "" },
+    { os: "macos", label: "macOS", hint: "" },
+    { os: "linux", label: "Linux", hint: "" },
+  ],
+};
+osChoices.all = [{ os: "android", label: "Android", hint: "" }, ...osChoices.handheld.slice(0, 3), ...osChoices.pc];
+
+const osLabels: Record<string, string> = { android: "Android", muos: "muOS", onion: "OnionOS", steamos: "SteamOS", windows: "Windows", macos: "macOS", linux: "Linux", ios: "iOS" };
 
 export const installSyncthing: Record<string, string> = {
   android: "Install Syncthing-Fork (from Google Play or F-Droid) and open it once.",
@@ -59,5 +76,5 @@ export const appDirTip: Record<string, string> = {
 };
 
 export function osName(os: string) {
-  return deviceKinds.find((k) => k.os === os)?.label.replace(" handheld", "") || (os ? os : "this device");
+  return osLabels[os] || os || "this device";
 }

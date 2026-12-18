@@ -21,7 +21,7 @@ export function AddDevicePage() {
     mutationFn: () => api.addDevice({ name: name.trim() || k!.label, os: k!.os, icon: k!.icon, syncthing_id: peer || undefined }),
     onSuccess: (d) => {
       qc.invalidateQueries();
-      nav(`/devices/${encodeURIComponent(d.id)}/setup`);
+      nav(`/devices/${encodeURIComponent(d.id)}/setup${k!.os ? "" : `?type=${k!.id}`}`);
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -32,7 +32,7 @@ export function AddDevicePage() {
       <div className="max-w-3xl space-y-6">
         <div>
           <div className="mb-3 text-sm font-medium">What kind of device is it?</div>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-3">
             {deviceKinds.map((d) => (
               <ChoiceCard key={d.id} selected={kind === d.id} onClick={() => setKind(d.id)} icon={<DeviceIcon kind={d.icon} className="size-5" />} title={d.label} hint={d.hint} />
             ))}
@@ -45,7 +45,7 @@ export function AddDevicePage() {
               autoFocus
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder={k.id === "android" ? "e.g. AYN Thor" : k.id === "steamos" ? "e.g. Steam Deck" : `e.g. My ${k.label}`}
+              placeholder={k.id === "android" ? "e.g. AYN Thor" : k.id === "handheld" ? "e.g. RG35XX" : "e.g. Living room PC"}
               className="h-11 w-full max-w-md rounded-xl border bg-background/60 px-4 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               onKeyDown={(e) => e.key === "Enter" && name.trim() && create.mutate()}
             />
