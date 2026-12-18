@@ -275,7 +275,7 @@ function ConnectStep({ id, name, os, onDone }: { id: string; name: string; os: s
     onError: (e: Error) => toast.error(e.message),
   });
   useEffect(() => {
-    if (c && !c.peer_id && !c.companion.paired && method === null) setMethod(os === "android" ? null : "syncthing");
+    if (c && !c.peer_id && !c.companion.paired && method === null) setMethod(os === "android" ? "app" : "syncthing");
   }, [c, os, method]);
   if (!c || !apps) return <Skeleton className="h-40" />;
   const allAccepted = c.folders.length > 0 && c.folders.every((f) => f.state === "accepted");
@@ -310,9 +310,11 @@ function ConnectStep({ id, name, os, onDone }: { id: string; name: string; os: s
         {method === "app" && (
           <div className="space-y-3">
             <ol className="list-decimal space-y-1.5 pl-5 text-sm">
-              <li>Install the SaveHub app on {name}.</li>
-              <li>Open it, then press the button below to get a pairing code.</li>
-              <li>Enter the code in the app and choose <b>Direct sync</b>.</li>
+              <li>Install the SaveHub app on {name} and open it.</li>
+              <li>Press the button below to get a pairing code, and enter it in the app.</li>
+              <li>
+                Choose <b>Direct sync</b> (no Syncthing needed), or <b>Syncthing</b> if you already run it. In Syncthing mode the app sets up the folders for you.
+              </li>
             </ol>
             <Button onClick={() => setPairOpen(true)}>
               <Smartphone /> Get a pairing code
@@ -457,6 +459,19 @@ function ConnectStep({ id, name, os, onDone }: { id: string; name: string; os: s
             <ExternalLink /> Open {name}'s Syncthing
           </a>
         </Button>
+      )}
+      {os === "android" && !allAccepted && c.folders.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-primary/40 bg-primary/10 p-3 text-sm">
+          <Smartphone className="size-5 shrink-0 text-primary" />
+          <div className="min-w-0 flex-1">
+            <div className="font-medium">Skip the manual steps</div>
+            <div className="text-xs text-muted-foreground">Pair the SaveHub app on {name}: it accepts these folders and sets their paths for you, in one tap.</div>
+          </div>
+          <Button size="sm" onClick={() => setPairOpen(true)}>
+            Pair the app
+          </Button>
+          <CompanionDialog deviceId={id} deviceName={name} open={pairOpen} onOpenChange={setPairOpen} />
+        </div>
       )}
       {allAccepted && (
         <NextButton onClick={onDone}>

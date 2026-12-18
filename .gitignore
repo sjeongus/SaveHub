@@ -17,3 +17,5 @@
 /android/*/build/
 /android/.idea/
 *.iml
+/android/keystore/
+/android/keystore.properties
