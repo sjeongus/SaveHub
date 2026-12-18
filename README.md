@@ -1,42 +1,62 @@
 # SaveHub
 
-A self-hosted hub that routes, snapshots, and curates emulator saves across handhelds, PCs, and the Steam Deck. It runs as one Docker container. Every decision is deterministic code, with no LLMs at runtime.
+Keep your emulator saves in sync across handhelds, PCs and the Steam Deck. Every version of every save is kept, so nothing is ever lost.
+
+SaveHub is a small server that runs on one always-on machine: a Windows PC, or a NAS or home server through Docker. Your devices sync with it through [Syncthing](https://syncthing.net). SaveHub keeps the history, works out which copy is newest, renames saves between emulators that use different file names, and sends each device the games you picked for it.
 
 ```
- Miyoo (OnionOS) ─┐                     ┌─ /devices/miyoo_mini_plus ─┐
- RG35XX (muOS)  ──┼── stock Syncthing ──┼─ /devices/rg35xxh_muos    ─┼── SaveHub ── /data/history (immutable, SHA-256)
- Steam Deck     ──┘   (1 folder/device) └─ /devices/steam_deck      ─┘      │        /config/savehub.db (SQLite WAL)
-                                                                            └── fans out to every other subscribed device
+ Miyoo (OnionOS) ─┐                        ┌─────────── SaveHub ───────────┐
+ RG35XX (muOS)  ──┤                        │ save history (every version)  │
+ Steam Deck     ──┼── Syncthing ───────────┤ picks the newest copy         │
+ Windows PC     ──┤                        │ sends it to the other devices │
+ Android        ──┘  (or the SaveHub app)  └───────────────────────────────┘
 ```
 
-* **Vanilla clients.** Each device runs stock Syncthing and shares one folder with the hub. Devices never sync with each other.
-* **Zero data loss.** Every revision SaveHub sees is copied into `/data/history/` by SHA-256 before anything else happens. SaveHub never overwrites a device file whose bytes it hasn't already snapshotted. Deletions on a device are never propagated.
-* **Conflict aware.** SaveHub detects Syncthing `*.sync-conflict-*` copies, saves that were edited offline from an older base, and files that fail validation. While a save has an open conflict, outbound pushes for that save are paused until you resolve it in the UI.
+* **Vanilla clients.** Devices run stock Syncthing and sync only with SaveHub, never with each other. Android devices can use the SaveHub app instead.
+* **Zero data loss.** Every revision SaveHub sees is copied into its history by SHA-256 before anything else happens. SaveHub never overwrites a device file whose bytes it hasn't already snapshotted. Deletions on a device are never propagated.
+* **Conflict aware.** SaveHub detects Syncthing `*.sync-conflict-*` copies, saves that were edited offline from an older base, and files that fail validation. While a save has an open conflict, outbound pushes for that save are paused until you resolve it in the web UI.
+* **Guided setup.** The web UI walks you through connecting Syncthing, bringing in existing saves, adding each device, and choosing what it syncs.
 
-## Quick start (sidecar mode)
+## Install
+
+You need SaveHub running in **one** place. Pick whichever fits:
+
+| Where | How |
+| --- | --- |
+| **Windows** | Download `SaveHub-Windows-Setup-<version>.exe` from [Releases](https://github.com/sjeongus/SaveHub/releases) and run it. It installs SaveHub and, unless you already have Syncthing, a copy of Syncthing that SaveHub runs for you. SaveHub then sits in the system tray and opens its setup guide in your browser. No admin rights needed. |
+| **NAS or server (Docker)** | Use `ghcr.io/sjeongus/savehub:stable` (latest release) or `:latest` (ongoing development) with the included `docker-compose.yml`. See [Docker](#docker) below. |
+
+Then open SaveHub in a browser (`http://localhost:8080` on Windows, `http://<nas>:8080` for Docker) and follow **Setup**.
+
+### Android: the SaveHub app is a companion, not a server
+
+`SaveHub-Android-<version>.apk` (also on [Releases](https://github.com/sjeongus/SaveHub/releases)) is a **companion app** for Android handhelds and phones. It does **not** run SaveHub and can't replace the Windows or Docker install: it connects an Android device *to* your SaveHub. It pairs with a 6-digit code from SaveHub's web UI and then either:
+
+* syncs saves directly with SaveHub over your network (no Syncthing needed), or
+* sets up the device's own Syncthing-Fork folders for you.
+
+See [Android companion app](#android-companion-app) for details.
+
+## Docker
 
 ```sh
 cp .env.example .env          # set SYNCTHING_API_KEY to a long random string
 docker compose up -d          # savehub on :8080, syncthing on :8384
 ```
 
-1. In Syncthing (`http://nas:8384`), pair each device. For each one, create a single folder with the path `/devices/<device_id>`. On the device, point that folder at the frontend's base directory (see the presets below).
-2. In SaveHub (`http://nas:8080`), go to **Setup**. Add the device (ID plus its Syncthing folder ID), then add one adapter per system/core. The UI and the CLI both accept presets.
-3. In the **Matrix** view, tick **B** (battery) or **S** (states) for each device × system or game.
+Open `http://<nas>:8080` and follow **Setup**. It pairs each device, creates its Syncthing folders, and walks you through each step on the device.
 
-You can also do the setup from the CLI:
+**Existing Syncthing install:** use `docker compose -f docker-compose.external.yml up -d`. Set `SYNCTHING_URL`, `SYNCTHING_API_KEY` and `DEVICES_HOST_DIR` (the host directory that holds Syncthing's per-device folders).
+
+Everything the UI does is also available from the CLI:
 
 ```sh
 docker exec savehub savehub add-device --id miyoo_mini_plus --name "Miyoo Mini+" --folder abcd-1234 --subscribe gba,snes
 docker exec savehub savehub add-adapter --device miyoo_mini_plus --system gba --core gpsp --preset onion --core-dir gpSP
-docker exec savehub savehub add-device --id steam_deck --folder efgh-5678 --subscribe gba --states
-docker exec savehub savehub add-adapter --device steam_deck --system gba --core mgba --preset retroarch --core-dir mGBA
 docker exec savehub savehub scan-dry-run --format table
 ```
 
 The daemon reloads devices and adapters when you change them through the API or UI. If you change them through the CLI while the daemon is running, restart the container.
-
-**Existing Syncthing install:** use `docker compose -f docker-compose.external.yml up -d`. Set `SYNCTHING_URL`, `SYNCTHING_API_KEY` and `DEVICES_HOST_DIR` (the host directory that holds Syncthing's per-device folders).
 
 ## Migrating from an existing Syncthing setup
 
@@ -44,7 +64,7 @@ You can move to SaveHub without risk to the setup you have today.
 
 **What SaveHub never does**
 
-* It never changes Syncthing's configuration. It only reads Syncthing's status and events, and asks Syncthing to rescan a path.
+* It only changes Syncthing's configuration when you ask it to in the UI: adding a device you picked, creating that device's own folders, or moving a device off a shared folder. Bringing in an existing setup only reads Syncthing.
 * It never touches anything outside `DEVICES_DIR` (`/devices`).
 * It never propagates a deletion from one device to another.
 * It never overwrites a device file whose exact bytes it hasn't already snapshotted. The exceptions are empty placeholder files, and files you explicitly told it to replace by resolving a conflict.
@@ -57,7 +77,7 @@ You can move to SaveHub without risk to the setup you have today.
 2. **Add one new folder per device**, shared only between that device and the hub. On the device, point it at the frontend's existing base directory. On the hub, start with an empty `/devices/<device_id>`. Make the old shared folder Receive Only on each device, or pause it, so the two don't fight.
 3. **Register the devices and adapters with no subscriptions.** In this observe-only mode, SaveHub snapshots every save into history and writes nothing to any device.
 4. **Preview the move.** `savehub scan-dry-run --format table` lists unknown game names (with alias suggestions), leftover conflict copies, empty files, and misconfigured folders. `savehub simulate` runs the real engine against a throwaway copy of your database and saves. It reports every file it would create or modify, every conflict it would open, and a data-loss check. Add aliases until the report looks right.
-5. **Subscribe** systems or games in the Matrix. The first time a save is adopted, the newest copy across all devices becomes active. Devices without that save get it. Older differing copies are never overwritten: each becomes a conflict for you to review side by side.
+5. **Subscribe** systems or games under **Systems & games** on the device page. The first time a save is adopted, the newest copy across all devices becomes active. Devices without that save get it. Older differing copies are never overwritten: each becomes a conflict for you to review side by side.
 6. **When you're happy**, remove the old shared folder from Syncthing on each device. Its files stay on disk.
 
 To roll back, stop SaveHub and remove the per-device folders. Your old folder and every file are untouched. `/data/history` keeps a copy of every revision SaveHub ever saw.
@@ -121,7 +141,7 @@ Built-in presets (`{coredir}` is the on-disk core directory, e.g. `gpSP` or `mGB
 
 Each preset's thumbnail template is its state template with `.png` appended.
 
-**Systems first, apps second.** SaveHub's view is organised by system and game: GB and GBC are separate systems, even though RetroArch keeps both in its `Gambatte/` folder. The Matrix shows systems × devices. Under each checkbox it shows which of that device's apps serve the system. When SaveHub pushes a save, it writes the file where that device's app expects it.
+**Systems first, apps second.** SaveHub's view is organised by system and game: GB and GBC are separate systems, even though RetroArch keeps both in its `Gambatte/` folder. Each device page shows its systems, and which of that device's apps serve the system. When SaveHub pushes a save, it writes the file where that device's app expects it.
 
 When one folder serves several systems (`Gambatte/` for gb + gbc, `mGBA/` for gba/gb/gbc, Pokedaisy's flat folder for gb/gbc/gba/nds), SaveHub works out each file's system from the game registry and never guesses:
 
@@ -143,7 +163,7 @@ Discovery only previews by default and never touches device files. Flags:
 * `--assume gambatte=gbc` classifies unregistered names found in a shared folder.
 * mGBA defaults to `gba` for unregistered names.
 
-**Preferred app per device.** Some devices have several apps for one system, such as RetroArch mGBA and Pokedaisy on an Android handheld. You can choose which app receives a game that isn't on the device yet, for a whole system or per game (the dropdown in the Matrix, or `prefer_core` on a subscription). Games already on the device keep syncing to the app folders that hold them.
+**Preferred app per device.** Some devices have several apps for one system, such as RetroArch mGBA and Pokedaisy on an Android handheld. You can choose which app receives a game that isn't on the device yet, for a whole system or per game (the app picker on the device page, or `prefer_core` on a subscription). Games already on the device keep syncing to the app folders that hold them.
 
 **Pokedaisy.** Use the `pokedaisy` preset, or let `discover` detect it:
 
@@ -267,7 +287,10 @@ Register an implementation from `init()` and reference converters from `device_a
 * `unmatched_paths` and `device_game_stems`.
 * Indexes, and the system seed list.
 
-## Android Companion App
+## Android companion app
+
+> The Android app is a companion to a SaveHub running on Windows or Docker. It doesn't host saves or replace SaveHub.
+
 
 The Android companion (`android/`) runs on Android handhelds (Android 8+ through Android 15 and 16) and supports **two sync modes** — switchable anytime under **Settings → Sync method**:
 
