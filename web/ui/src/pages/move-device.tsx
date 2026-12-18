@@ -82,8 +82,9 @@ export function MoveDevicePage() {
         </div>
 
         <WizardStep n={1} title="Which device is moving?" state={st("pick")} onOpen={() => setOpen("pick")} summary={m?.name}>
+          {g.members.every((x) => x.move === "done" && x.id !== memberId) && <div className="text-sm text-muted-foreground">Every device in {g.name} already has its own folders.</div>}
           <div className="grid gap-3 sm:grid-cols-2">
-            {g.members.map((x) => (
+            {g.members.filter((x) => x.move !== "done" || x.id === memberId).map((x) => (
               <ChoiceCard
                 key={x.id}
                 selected={x.id === memberId}
