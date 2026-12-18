@@ -98,8 +98,16 @@ func (a *App) Start() error {
 		Name: "SaveHub",
 		Path: filepath.Join(a.BinDir, "savehub-server.exe"),
 		Args: []string{"serve"},
+		// The web UI can change the port: pick it up on every (re)start.
+		Prepare: func(p *Proc) {
+			if fresh, err := Load(); err == nil && fresh.Port != s.Port {
+				s.Port = fresh.Port
+			}
+			p.Env[0] = "PORT=" + strconv.Itoa(s.Port)
+		},
 		Env: []string{
 			"PORT=" + strconv.Itoa(s.Port),
+			"SAVEHUB_SETTINGS=" + SettingsPath(),
 			"DB_PATH=" + filepath.Join(AppDir(), "savehub.db"),
 			"COVERS_DIR=" + filepath.Join(AppDir(), "covers"),
 			"DATA_DIR=" + s.LibraryDir,

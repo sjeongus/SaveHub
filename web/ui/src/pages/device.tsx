@@ -17,6 +17,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AppsEditor } from "@/pages/apps";
 import { SyncMap } from "@/components/sync-map";
+import { useHubAddress } from "@/lib/address";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Progress } from "@/components/ui/progress";
@@ -216,7 +217,7 @@ export function CompanionDialog({ deviceId, deviceName, open, onOpenChange }: { 
     setTimeout(() => setCopiedField((prev) => (prev === key ? null : prev)), 1500);
   };
 
-  const hubUrl = typeof window !== "undefined" ? window.location.origin : "";
+  const { url: hubUrl } = useHubAddress();
   const formattedCode = issued ? `${issued.code.slice(0, 3)} ${issued.code.slice(3)}` : "——— ———";
   const expired = !!issued && issued.expires_at <= nowSec;
   const st = statusQuery.data;

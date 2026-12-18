@@ -40,6 +40,8 @@ func New(e *engine.Engine, st *syncthing.Client, log *slog.Logger, ui http.Handl
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/status", s.status)
+	mux.HandleFunc("GET /api/address", s.address)
+	mux.HandleFunc("PUT /api/address/port", s.setPort)
 	mux.HandleFunc("GET /api/systems", s.systems)
 	mux.HandleFunc("GET /api/devices", s.devices)
 	mux.HandleFunc("POST /api/devices", s.upsertDevice)

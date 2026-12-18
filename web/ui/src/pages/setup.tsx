@@ -3,8 +3,10 @@ import { Link } from "react-router";
 import { AnimatePresence, motion } from "motion/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowRightLeft, CheckCircle2, Circle, EyeOff, FolderSearch, Loader2, ScanSearch, Sparkles, Wand2, FileQuestion, Users } from "lucide-react";
+import { ArrowRightLeft, CheckCircle2, Globe, Circle, EyeOff, FolderSearch, Loader2, ScanSearch, Sparkles, Wand2, FileQuestion, Users } from "lucide-react";
 import { api, type AdoptReport, type DiscoverReport } from "@/lib/api";
+import { useHubAddress } from "@/lib/address";
+import { CopyText } from "@/components/wizard";
 import { cn, timeAgo } from "@/lib/utils";
 import { PageHeader } from "@/components/layout";
 import { SystemTile } from "@/components/icons/systems";
@@ -167,6 +169,47 @@ function Unmatched() {
   );
 }
 
+function HubAddressCard() {
+  const { url, local, others, info } = useHubAddress();
+  const [port, setPort] = useState<string>("");
+  const change = useMutation({
+    mutationFn: (p: number) => api.setPort(p),
+    onSuccess: (r) => {
+      toast.success(`SaveHub is restarting on port ${r.port}…`);
+      const next = `${window.location.protocol}//${window.location.hostname}:${r.port}${window.location.pathname}`;
+      setTimeout(() => (window.location.href = next), 4000);
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const p = Number(port);
+  return (
+    <div className="space-y-3 text-sm">
+      <div className="text-muted-foreground">Other devices, like the SaveHub app on a handheld, reach SaveHub at:</div>
+      <CopyText text={url} />
+      {others.length > 0 && <div className="text-xs text-muted-foreground">Also: {others.join(", ")}</div>}
+      {local && !info?.urls.length && <div className="text-xs text-warning">This PC doesn't seem to be on a local network.</div>}
+      {info?.desktop ? (
+        <div className="space-y-1.5 pt-2">
+          <div className="text-xs text-muted-foreground">Port. Change it if another program already uses {info.port}; SaveHub restarts on the new one.</div>
+          <div className="flex gap-2">
+            <input
+              value={port}
+              onChange={(e) => setPort(e.target.value.replace(/[^0-9]/g, ""))}
+              placeholder={String(info.port)}
+              className="h-9 w-28 rounded-lg border bg-background/60 px-3 font-mono text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            />
+            <Button variant="outline" size="sm" className="h-9" disabled={!p || p === info.port || change.isPending} onClick={() => change.mutate(p)}>
+              {change.isPending ? <Loader2 className="animate-spin" /> : null} Change port
+            </Button>
+          </div>
+        </div>
+      ) : (
+        info && <div className="text-xs text-muted-foreground">To use a different port, change the ports mapping in docker-compose.yml.</div>
+      )}
+    </div>
+  );
+}
+
 function IgnoredDevices() {
   const qc = useQueryClient();
   const { data } = useQuery({ queryKey: ["overview"], queryFn: api.overview });
@@ -312,6 +355,17 @@ export function SetupPage() {
             </CardHeader>
             <CardContent>
               <Moves />
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Globe className="size-5 text-primary" /> SaveHub's address
+              </CardTitle>
+              <CardDescription>What to enter in the SaveHub app when pairing a device.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <HubAddressCard />
             </CardContent>
           </Card>
           <Card>

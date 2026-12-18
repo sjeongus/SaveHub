@@ -18,6 +18,8 @@ type Proc struct {
 	Path string
 	Args []string
 	Env  []string // added to the current environment
+	// Prepare, if set, runs before every start and may update Env.
+	Prepare func(p *Proc)
 	Log  string   // file that receives stdout/stderr
 
 	quit   atomic.Bool // set before a deliberate shutdown: don't restart
@@ -56,6 +58,9 @@ func (p *Proc) once(ctx context.Context, status func(string)) error {
 		return err
 	}
 	defer logf.Close()
+	if p.Prepare != nil {
+		p.Prepare(p)
+	}
 	cmd := exec.Command(p.Path, p.Args...)
 	cmd.Dir = filepath.Dir(p.Path)
 	cmd.Env = append(os.Environ(), p.Env...)

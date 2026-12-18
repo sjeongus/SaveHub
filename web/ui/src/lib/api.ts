@@ -227,6 +227,8 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 export const api = {
   overview: () => call<Overview>("GET", "/api/overview"),
   setPeerIgnored: (id: string, ignored: boolean, name = "") => call("PUT", `/api/peers/${encodeURIComponent(id)}/ignored`, { ignored, name }),
+  address: () => call<HubAddress>("GET", "/api/address"),
+  setPort: (port: number) => call<{ port: number; restarting: boolean }>("PUT", "/api/address/port", { port }),
   health: () => fetch("/api/health").then((r) => r.json() as Promise<Health>),
   device: (id: string) => call<DeviceDetail>("GET", `/api/devices/${encodeURIComponent(id)}`),
   patchDevice: (id: string, body: { display_name?: string; icon?: string }) => call("PATCH", `/api/devices/${encodeURIComponent(id)}`, body),
@@ -298,6 +300,8 @@ export type AdoptReport = {
   applied: boolean;
   notes: string[];
 };
+
+export type HubAddress = { port: number; urls: string[]; desktop: boolean; docker: boolean };
 
 export type SplitPlan = {
   group: string;
