@@ -185,6 +185,7 @@ func (s *Server) upsertDevice(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	d = db.MergeExistingDevice(ctxOf(r), s.e.Store().DB, d)
 	if d.DisplayName == "" {
 		d.DisplayName = d.ID
 	}

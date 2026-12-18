@@ -445,6 +445,7 @@ func addDevice(args []string) error {
 	if d.DisplayName == "" {
 		d.DisplayName = d.ID
 	}
+	d = db.MergeExistingDevice(ctx, store.DB, d)
 	if d.RootPath == "" {
 		d.RootPath = d.ID
 	}

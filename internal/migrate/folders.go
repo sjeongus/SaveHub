@@ -214,3 +214,20 @@ func discoverPeerAndPrefix(ctx context.Context, q db.DBTX, st *syncthing.Client,
 	}
 	return peerID, prefix, prefixFound, nil
 }
+
+// UncoveredBases lists app locations (profile bases) that no registered
+// Syncthing folder of the device covers: applying them makes SaveHub create
+// a new Syncthing folder for each (see EnsureProfileFolders).
+func UncoveredBases(folders []db.DeviceFolder, ps []profiles.Profile) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range ps {
+		base := strings.Trim(p.Base, "/")
+		if base == "" || seen[base] || coveredByFolders(folders, p) {
+			continue
+		}
+		seen[base] = true
+		out = append(out, base)
+	}
+	return out
+}

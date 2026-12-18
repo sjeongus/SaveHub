@@ -390,6 +390,32 @@ func listDeviceFolders(ctx context.Context, q DBTX) (map[string][]DeviceFolder, 
 	return out, rows.Err()
 }
 
+// MergeExistingDevice fills fields left empty in d from the stored device
+// with the same id, so re-registering a device (CLI add-device, the API)
+// never silently resets its folder location, folders, kind or members.
+func MergeExistingDevice(ctx context.Context, q DBTX, d Device) Device {
+	old, err := GetDevice(ctx, q, d.ID)
+	if err != nil {
+		return d
+	}
+	if d.DisplayName == "" {
+		d.DisplayName = old.DisplayName
+	}
+	if d.RootPath == "" {
+		d.RootPath = old.RootPath
+	}
+	if d.Kind == "" {
+		d.Kind = old.Kind
+	}
+	if len(d.Members) == 0 {
+		d.Members = old.Members
+	}
+	if d.Folders == nil && d.SyncthingFolderID == "" {
+		d.Folders = old.Folders
+	}
+	return d
+}
+
 // UpsertDevice stores a device. If d.Folders is non-nil it replaces the
 // device's folder mappings; otherwise a non-empty legacy SyncthingFolderID is
 // recorded as the folder for the whole device root (other mappings are kept).

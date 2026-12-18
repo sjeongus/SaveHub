@@ -180,9 +180,20 @@ function ProfileCard({
   }, [data.folders]);
   const usedDirs = new Set(p.cores.map((c) => c.dir.toLowerCase()));
   const addable = data.catalog.filter((k) => !usedDirs.has(k.dir.toLowerCase()));
-  const needsFolder =
-    !!p.base &&
-    !(data.folders || []).some((f) => f.sub_path === "" || p.base === f.sub_path || p.base.startsWith(f.sub_path + "/"));
+  // Same rule as the server: an app is covered when its saves and states
+  // folders lie inside the device's registered Syncthing folders.
+  const coveredAt = (base: string) => {
+    const dirs = layout
+      ? [join(base, layout.saves), join(base, layout.states)].filter(Boolean)
+      : [base];
+    const folders = data.folders || [];
+    return (
+      folders.length > 0 &&
+      dirs.every((dir) => folders.some((f) => f.sub_path === "" || dir === f.sub_path || dir.startsWith(f.sub_path + "/")))
+    );
+  };
+  const needsFolder = !!p.base && !coveredAt(p.base);
+  const rootWouldWork = needsFolder && coveredAt("");
   return (
     <motion.div layout initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97 }} className="rounded-2xl border bg-card/70 p-5">
       <div className="flex flex-wrap items-center gap-3">
@@ -209,7 +220,17 @@ function ProfileCard({
           <Trash2 />
         </Button>
       </div>
-      {needsFolder && (
+      {rootWouldWork && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
+          <Info className="size-3.5" />
+          This device's {layout?.saves}/ and {layout?.states}/ folders are already at the device root, so “{p.base}” would create a second,
+          empty Syncthing folder.
+          <Button size="sm" variant="outline" className="ml-auto h-7" onClick={() => onChange({ ...p, base: "" })}>
+            Use device root
+          </Button>
+        </div>
+      )}
+      {needsFolder && !rootWouldWork && (
         <div className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-primary/10 px-2.5 py-1 text-[11px] text-primary">
           <FolderOpen className="size-3.5" /> New folder &ldquo;{p.base}/&rdquo; — SaveHub will create its Syncthing folder on Apply (accept in the companion app)
         </div>

@@ -201,6 +201,11 @@ func (s *Server) listPending(w http.ResponseWriter, r *http.Request) {
 			} else {
 				v.Description = "Apps: " + strings.Join(names, ", ")
 			}
+			if d, err := db.GetDevice(ctx, q, p.DeviceID); err == nil && !d.IsShared() {
+				if nb := migrate.UncoveredBases(d.Folders, ps); len(nb) > 0 {
+					v.Description += " · creates new Syncthing folder(s): " + strings.Join(nb, ", ")
+				}
+			}
 		case "subscription":
 			var c engine.SubChange
 			json.Unmarshal([]byte(p.Payload), &c)
