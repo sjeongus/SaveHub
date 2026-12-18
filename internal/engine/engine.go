@@ -160,11 +160,12 @@ func (e *Engine) deferPush(device, reason string) {
 }
 
 // InvalidateReady forgets cached readiness (e.g. on a Syncthing state change).
+// Passing an empty device clears all cached entries.
 func (e *Engine) InvalidateReady(device string) {
 	e.readyMu.Lock()
 	defer e.readyMu.Unlock()
 	for k := range e.readyCache {
-		if strings.HasPrefix(k, device+"|") {
+		if device == "" || strings.HasPrefix(k, device+"|") {
 			delete(e.readyCache, k)
 		}
 	}

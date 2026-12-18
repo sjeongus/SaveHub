@@ -10,6 +10,7 @@ import (
 
 	"savehub/internal/db"
 	"savehub/internal/engine"
+	"savehub/internal/migrate"
 	"savehub/internal/profiles"
 )
 
@@ -288,6 +289,11 @@ func (s *Server) applyPending(w http.ResponseWriter, r *http.Request) {
 		if err := profiles.Save(ctx, s.e.Store(), p.DeviceID, ps); err != nil {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("%s apps: %w", p.DeviceID, err))
 			return
+		}
+		if created, ferr := migrate.EnsureProfileFolders(ctx, s.e.Store(), s.st, s.e.Config().DevicesDir, p.DeviceID, ps); ferr != nil {
+			s.log.Warn("provision app folders", "device", p.DeviceID, "err", ferr)
+		} else if len(created) > 0 {
+			s.log.Info("provisioned Syncthing folders for app profiles", "device", p.DeviceID, "folders", created)
 		}
 		db.DeletePending(ctx, q, p.ID)
 		applied++

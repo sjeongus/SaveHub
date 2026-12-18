@@ -174,6 +174,9 @@ function ProfileCard({
   }, [data.folders]);
   const usedDirs = new Set(p.cores.map((c) => c.dir.toLowerCase()));
   const addable = data.catalog.filter((k) => !usedDirs.has(k.dir.toLowerCase()));
+  const needsFolder =
+    !!p.base &&
+    !(data.folders || []).some((f) => f.sub_path === "" || p.base === f.sub_path || p.base.startsWith(f.sub_path + "/"));
   return (
     <motion.div layout initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97 }} className="rounded-2xl border bg-card/70 p-5">
       <div className="flex flex-wrap items-center gap-3">
@@ -188,8 +191,8 @@ function ProfileCard({
           <div className="text-xs text-muted-foreground">{layout?.description}</div>
         </div>
         <label className="flex items-center gap-2 text-xs text-muted-foreground">
-          Location
-          <Input list={`bases-${p.layout}`} value={p.base} placeholder="(device folder root)" className="w-48" onChange={(e) => onChange({ ...p, base: e.target.value.replace(/^\/+|\/+$/g, "") })} />
+          Subfolder
+          <Input list={`bases-${p.layout}`} value={p.base} placeholder="(device root)" className="w-48" onChange={(e) => onChange({ ...p, base: e.target.value.replace(/^\/+|\/+$/g, "") })} />
           <datalist id={`bases-${p.layout}`}>
             {baseOptions.map((b) => (
               <option key={b} value={b} />
@@ -200,6 +203,11 @@ function ProfileCard({
           <Trash2 />
         </Button>
       </div>
+      {needsFolder && (
+        <div className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-primary/10 px-2.5 py-1 text-[11px] text-primary">
+          <FolderOpen className="size-3.5" /> New folder &ldquo;{p.base}/&rdquo; — SaveHub will create its Syncthing folder on Apply (accept in the companion app)
+        </div>
+      )}
       <div className="mt-4 space-y-2">
         <AnimatePresence initial={false}>
           {p.cores.map((c, i) => (
@@ -243,8 +251,9 @@ function ProfileCard({
   );
 }
 
-function newProfile(l: LayoutDef): Profile {
-  if (l.id === "pokedaisy") return { layout: l.id, base: "", cores: [{ dir: "", core: "pokedaisy", systems: ["gba", "gb", "gbc"], ext: ".sav", companions: "", states_with_saves: false }] };
+function newProfile(l: LayoutDef, existing: Profile[]): Profile {
+  const base = l.id === "pokedaisy" && existing.some((p) => p.base === "") ? "pokedaisy" : "";
+  if (l.id === "pokedaisy") return { layout: l.id, base, cores: [{ dir: "", core: "pokedaisy", systems: ["gba", "gb", "gbc"], ext: ".sav", companions: "", states_with_saves: false }] };
   if (l.flat) return { layout: l.id, base: "", cores: [{ dir: "", core: "retroarch", systems: ["gba"], ext: ".srm", companions: "", states_with_saves: false }] };
   return { layout: l.id, base: "", cores: [] };
 }
@@ -319,12 +328,23 @@ export function AppsEditor({ device }: { device: string }) {
           </div>
           <div className="flex flex-wrap gap-2">
             {companionLayouts.map((l) => (
-              <Button key={l.id} size="sm" variant="secondary" onClick={() => setDraft([...draft, newProfile(l)])}>
+              <Button key={l.id} size="sm" variant="secondary" onClick={() => setDraft([...draft, newProfile(l, draft)])}>
                 <Plus /> Add {l.name}
               </Button>
             ))}
           </div>
         </motion.div>
+      )}
+
+      {(data.folders || []).length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <span>Synced folders:</span>
+          {(data.folders || []).map((f) => (
+            <span key={f.syncthing_folder_id} className="rounded-md border bg-muted/50 px-2 py-0.5 font-mono text-[11px] text-foreground">
+              {f.sub_path || "(root)"}
+            </span>
+          ))}
+        </div>
       )}
 
       {data.staged_profiles && (
@@ -366,7 +386,7 @@ export function AppsEditor({ device }: { device: string }) {
         <DropdownMenuContent>
           <DropdownMenuLabel>Available on {osName}</DropdownMenuLabel>
           {available.map((l) => (
-            <DropdownMenuItem key={l.id} onSelect={() => setDraft([...draft, newProfile(l)])}>
+            <DropdownMenuItem key={l.id} onSelect={() => setDraft([...draft, newProfile(l, draft)])}>
               <AppWindow /> {l.name}
             </DropdownMenuItem>
           ))}

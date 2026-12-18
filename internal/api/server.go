@@ -823,6 +823,10 @@ func (s *Server) rescan(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.DeviceID == "" {
 		s.e.RescanAll(req.Force)
+		if !s.e.Config().DryRun {
+			s.e.InvalidateReady("")
+			go s.e.ReconcileAll(ctxBackground())
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"queued": "all"})
 		return
 	}
@@ -830,6 +834,10 @@ func (s *Server) rescan(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
+	}
+	if !s.e.Config().DryRun {
+		s.e.InvalidateReady(req.DeviceID)
+		go s.e.ReconcileAll(ctxBackground())
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"queued": n})
 }

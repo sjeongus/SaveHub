@@ -220,6 +220,12 @@ func serve(log *slog.Logger) error {
 				}
 				if !cfg.DryRun {
 					migrate.AdvanceSplits(ctx, store, st, log)
+					if len(eng.Deferred()) > 0 {
+						eng.InvalidateReady("")
+						if err := eng.ReconcileAll(ctx); err != nil {
+							log.Warn("deferred reconcile", "err", err)
+						}
+					}
 				}
 			}
 		}

@@ -791,3 +791,63 @@ func TestPokedaisyHandoff(t *testing.T) {
 		t.Fatalf("unexpected conflicts: %d", n)
 	}
 }
+
+func TestPreferCoreCopiesIntoPokedaisyWhenMGBAExists(t *testing.T) {
+	h := newHarness(t)
+	ctx, q := h.ctx, h.e.store.DB
+	must(t, db.UpsertDevice(ctx, q, db.Device{ID: "thor", DisplayName: "AYN Thor", RootPath: "thor", Folders: []db.DeviceFolder{
+		{FolderID: "thor-saves", SubPath: "saves"},
+		{FolderID: "thor-states", SubPath: "states"},
+		{FolderID: "thor-pd", SubPath: "pokedaisy"},
+	}}))
+	for _, a := range []db.Adapter{
+		{DeviceID: "thor", SystemID: "gba", CoreName: "mgba", BatteryExt: ".srm", Priority: 1000,
+			BatteryTemplate: "saves/mGBA/{stem}{ext}", StateTemplate: "states/mGBA/{stem}.state{slot}"},
+		{DeviceID: "thor", SystemID: "gba", CoreName: "pokedaisy", BatteryExt: ".sav", Priority: 900,
+			BatteryTemplate: "pokedaisy/saves/{stem}{ext}", StateTemplate: "pokedaisy/states/{crc32}/ss{slotn}",
+			StateThumbTemplate: "pokedaisy/states/{crc32}/ss{slotn}.png"},
+	} {
+		_, err := db.UpsertAdapter(ctx, q, a)
+		must(t, err)
+	}
+	must(t, db.InsertGame(ctx, q, db.Game{ID: "gba/pokemon_unbound", SystemID: "gba", CanonicalStem: "Pokemon Unbound"}))
+	must(t, db.SetSubscription(ctx, q, db.Subscription{DeviceID: "thor", SystemID: "gba", SyncBattery: true, SyncStates: true, Mode: "include"}))
+	must(t, h.e.Reload(ctx))
+
+	mgbaRel := "saves/mGBA/Pokemon Unbound.srm"
+	pdRel := "pokedaisy/saves/Pokemon Unbound.sav"
+	muosRel := "MUOS/save/file/mGBA/Pokemon Unbound.srm"
+
+	// 1. Thor already has an mGBA save (e.g. synced from the old shared folder).
+	h.write("thor", mgbaRel, []byte("unbound-badge1"))
+	h.ingest("thor", mgbaRel, OutPromoted)
+
+	// 2. User picks "Play in Pokedaisy" for Pokemon Unbound and applies changes.
+	must(t, h.e.ApplySubscriptions(ctx, []SubChange{{
+		Sub: db.Subscription{
+			DeviceID:    "thor",
+			GameID:      "gba/pokemon_unbound",
+			SyncBattery: true,
+			SyncStates:  true,
+			Mode:        "include",
+			PreferCore:  "pokedaisy",
+		},
+	}}))
+
+	if !bytes.Equal(h.read("thor", pdRel), []byte("unbound-badge1")) {
+		t.Fatal("expected existing save to be copied into pokedaisy/saves/ when Play in Pokedaisy is chosen")
+	}
+
+	// 3. Play in Pokedaisy and update its .sav: it syncs cleanly to muOS and keeps mGBA in sync too.
+	h.write("thor", pdRel, []byte("unbound-badge2"))
+	h.ingest("thor", pdRel, OutPromoted)
+	if !bytes.Equal(h.read("muos", muosRel), []byte("unbound-badge2")) {
+		t.Fatal("muos did not receive updated save from Pokedaisy")
+	}
+	if !bytes.Equal(h.read("thor", mgbaRel), []byte("unbound-badge2")) {
+		t.Fatal("mGBA on Thor did not receive updated save from Pokedaisy")
+	}
+	if n := len(h.openConflicts()); n != 0 {
+		t.Fatalf("unexpected conflicts: %d", n)
+	}
+}

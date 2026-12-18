@@ -381,42 +381,54 @@ func buildDirectRoots(d db.Device, profs []profiles.Profile, folders []PlanFolde
 }
 
 // suggest maps a device folder (by its sub-path) to an app and a likely
-// Android location, using the device's app configuration.
+// Android location, using the device's app configuration. Longer matching
+// base paths win so e.g. "pokedaisy" beats a root "" profile.
 func suggest(profs []profiles.Profile, sub string) (app, role, local string) {
 	role = "data"
+	bestScore := -1
+	subClean := strings.Trim(sub, "/")
 	for _, pr := range profs {
 		l, ok := profiles.LayoutByID(pr.Layout)
 		if !ok {
 			continue
 		}
+		base := strings.Trim(pr.Base, "/")
 		rel := ""
+		score := 0
 		switch {
-		case pr.Base == "" && sub == "":
-		case pr.Base == "":
-			rel = sub
-		case sub == pr.Base:
-		case strings.HasPrefix(sub, pr.Base+"/"):
-			rel = strings.TrimPrefix(sub, pr.Base+"/")
+		case base == "" && subClean == "":
+		case base == "":
+			rel = subClean
+		case subClean == base:
+			score = len(base) + 1
+		case strings.HasPrefix(subClean, base+"/"):
+			rel = strings.TrimPrefix(subClean, base+"/")
+			score = len(base) + 1
 		default:
 			continue
 		}
+		if score <= bestScore {
+			continue
+		}
+		bestScore = score
+		r := "data"
 		switch rel {
 		case l.Saves:
-			role = "saves"
+			r = "saves"
 		case l.States:
-			role = "states"
+			r = "states"
 		}
-		root := AndroidRoots[pr.Layout]
-		if root != "" {
+		loc := ""
+		if root := AndroidRoots[pr.Layout]; root != "" {
 			if rel == "" {
-				local = root
+				loc = root
 			} else {
-				local = path.Join(root, rel)
+				loc = path.Join(root, rel)
 			}
 		}
-		return pr.Layout, role, local
+		app, role, local = pr.Layout, r, loc
 	}
-	return "", role, ""
+	return app, role, local
 }
 
 // Report is what the app sends back.

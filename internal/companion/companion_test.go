@@ -494,3 +494,25 @@ func TestSyncModeDirectRootsAndFileHelpers(t *testing.T) {
 		t.Fatalf("ListDeviceFiles should skip conflict copy and list main save: %+v", listed)
 	}
 }
+
+func TestSuggestLongestBasePrefixWins(t *testing.T) {
+	profs := []profiles.Profile{
+		{Layout: "retroarch", Base: ""},
+		{Layout: "pokedaisy", Base: "pokedaisy"},
+	}
+
+	app, role, local := suggest(profs, "saves")
+	if app != "retroarch" || role != "saves" || local != "/storage/emulated/0/RetroArch/saves" {
+		t.Fatalf("saves suggestion mismatch: app=%q role=%q local=%q", app, role, local)
+	}
+
+	app, role, local = suggest(profs, "states")
+	if app != "retroarch" || role != "states" || local != "/storage/emulated/0/RetroArch/states" {
+		t.Fatalf("states suggestion mismatch: app=%q role=%q local=%q", app, role, local)
+	}
+
+	app, role, local = suggest(profs, "pokedaisy")
+	if app != "pokedaisy" || role != "data" || local != "/storage/emulated/0/Pokedaisy" {
+		t.Fatalf("pokedaisy suggestion mismatch: app=%q role=%q local=%q", app, role, local)
+	}
+}

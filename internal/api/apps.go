@@ -8,6 +8,7 @@ import (
 	"savehub/internal/companion"
 	"savehub/internal/db"
 	"savehub/internal/discover"
+	"savehub/internal/migrate"
 	"savehub/internal/profiles"
 )
 
@@ -120,6 +121,11 @@ func (s *Server) saveDeviceApps(w http.ResponseWriter, r *http.Request) {
 		if err := profiles.Save(ctx, s.e.Store(), id, req.Profiles); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
+		}
+		if created, ferr := migrate.EnsureProfileFolders(ctx, s.e.Store(), s.st, s.e.Config().DevicesDir, id, req.Profiles); ferr != nil {
+			s.log.Warn("provision app folders", "device", id, "err", ferr)
+		} else if len(created) > 0 {
+			s.log.Info("provisioned Syncthing folders for app profiles", "device", id, "folders", created)
 		}
 	}
 	s.reload(r)

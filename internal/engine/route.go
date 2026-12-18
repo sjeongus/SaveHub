@@ -136,9 +136,19 @@ func (e *Engine) batteryTargets(ctx context.Context, d db.Device, cands []db.Ada
 			}
 		}
 	}
-	if len(out) == 0 && preferred != nil {
-		// Not on the device yet: the app chosen for this system/game gets it.
-		return []db.Adapter{*preferred}
+	if preferred != nil {
+		// Explicit "Play in <app>" choice: make sure the chosen app receives a
+		// copy even if another core folder already holds an older save.
+		already := false
+		for _, a := range out {
+			if a.CoreName == preferred.CoreName {
+				already = true
+				break
+			}
+		}
+		if !already {
+			out = append(out, *preferred)
+		}
 	}
 	if len(out) == 0 {
 		// No folder holds this game yet: use the device's preferred folder for
