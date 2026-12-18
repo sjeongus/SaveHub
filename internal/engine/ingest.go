@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"time"
 
 	"savehub/internal/adapter"
 	"savehub/internal/db"
@@ -36,6 +37,7 @@ const (
 	OutAlreadyDecided   Outcome = "already_decided"
 	OutFailedValidation Outcome = "failed_validation"
 	OutPromoted         Outcome = "promoted"
+	OutNewerElsewhere   Outcome = "newer_copy_elsewhere" // dry run only: another device holds a newer copy
 	OutError            Outcome = "error"
 )
 
@@ -52,6 +54,10 @@ func (e *Engine) ProcessPath(ctx context.Context, device, rel string) Outcome {
 }
 
 func (e *Engine) ingest(ctx context.Context, device, rel string) (Outcome, error) {
+	return e.ingestDepth(ctx, device, rel, 0)
+}
+
+func (e *Engine) ingestDepth(ctx context.Context, device, rel string, depth int) (Outcome, error) {
 	d, m, ok := e.device(device)
 	if !ok {
 		return OutIgnored, nil
@@ -88,7 +94,7 @@ func (e *Engine) ingest(ctx context.Context, device, rel string) (Outcome, error
 		if err != nil {
 			return OutError, err
 		}
-		return e.ingest(ctx, device, srel)
+		return e.ingestDepth(ctx, device, srel, depth)
 	}
 
 	game, err := e.resolveGame(ctx, mt)
@@ -136,6 +142,9 @@ func (e *Engine) ingest(ctx context.Context, device, rel string) (Outcome, error
 		if key.SaveType == db.SaveState {
 			e.attachThumbnailIfMissing(ctx, d, mt, game, key, sha)
 		}
+		if !e.cfg.DryRun {
+			db.SetDeviceStem(ctx, e.store.DB, device, game.ID, mt.Stem)
+		}
 		e.remember(device, rel, st)
 		return OutLoopback, nil
 	}
@@ -181,6 +190,30 @@ func (e *Engine) ingest(ctx context.Context, device, rel string) (Outcome, error
 		out = OutDiverged
 	default:
 		out = OutPromoted
+	}
+
+	// Adoption of a save nobody has promoted yet (typically the first run after
+	// migrating from an existing Syncthing setup): if another subscribed device
+	// holds a different, newer copy of this same save, ingest that one first.
+	// The newest copy becomes active; this (older) one then diverges and is
+	// queued for review instead of being pushed over the newer one.
+	if out == OutPromoted && !hasActive && depth < 8 {
+		if nd, nrel, ok := e.newerCandidate(ctx, game, key, device, st.ModTime(), sha); ok {
+			if e.cfg.DryRun {
+				// Nothing is applied in a dry run, so following the chain would
+				// just repeat; report the decision instead.
+				e.log.Info("ingest", "device", device, "path", rel, "game", game.ID, "type", key.SaveType,
+					"core", key.CoreName, "slot", key.Slot, "sha", short(sha), "outcome", OutNewerElsewhere,
+					"newer_device", nd, "newer_path", nrel, "dry_run", true)
+				return OutNewerElsewhere, nil
+			}
+			e.log.Info("newer copy of an unadopted save exists on another device; ingesting it first",
+				"device", device, "path", rel, "newer_device", nd, "newer_path", nrel)
+			if _, err := e.ingestDepth(ctx, nd, nrel, depth+1); err != nil {
+				return OutError, err
+			}
+			return e.ingestDepth(ctx, device, rel, depth+1)
+		}
 	}
 	if out == OutDiverged || out == OutConflictCopy || out == OutFailedValidation {
 		reason := map[Outcome]string{OutDiverged: db.ReasonDiverged, OutConflictCopy: db.ReasonSyncthingConflict, OutFailedValidation: db.ReasonFailedValidation}[out]
@@ -421,4 +454,78 @@ func short(sha string) string {
 		return sha[:12]
 	}
 	return sha
+}
+
+// newerCandidate looks on every other subscribed device for a copy of key
+// (rendered with each known stem of the game) whose content differs from sha
+// and whose mtime is strictly newer than mtime. Returns the newest one.
+func (e *Engine) newerCandidate(ctx context.Context, game db.Game, key db.SaveKey, self string, mtime time.Time, sha string) (string, string, bool) {
+	adapters, err := db.AdaptersForSystem(ctx, e.store.DB, game.SystemID)
+	if err != nil {
+		return "", "", false
+	}
+	subs, err := db.ListSubscriptions(ctx, e.store.DB, "")
+	if err != nil {
+		return "", "", false
+	}
+	stems, err := db.StemsForGame(ctx, e.store.DB, game)
+	if err != nil {
+		return "", "", false
+	}
+	var bestDev, bestRel string
+	best := mtime
+	for _, a := range adapters {
+		if a.DeviceID == self {
+			continue
+		}
+		d, _, ok := e.device(a.DeviceID)
+		if !ok {
+			continue
+		}
+		pol := db.EffectivePolicy(subs, d.ID, game)
+		tmpl := a.BatteryTemplate
+		if key.SaveType == db.SaveState {
+			if !pol.States || a.CoreName != key.CoreName || a.StateTemplate == "" {
+				continue
+			}
+			tmpl = a.StateTemplate
+		} else if !pol.Battery {
+			continue
+		}
+		cands := stems
+		if ds, _ := db.DeviceStem(ctx, e.store.DB, d.ID, game.ID); ds != "" {
+			cands = append([]string{ds}, stems...)
+		}
+		for _, stem := range cands {
+			rel, err := adapter.Render(tmpl, a.BatteryExt, a.CoreName, stem, key.Slot)
+			if err != nil {
+				continue
+			}
+			abs := filepath.Join(e.DeviceRoot(d), filepath.FromSlash(rel))
+			st, err := os.Stat(abs)
+			if err != nil || st.Size() == 0 || !st.ModTime().After(best) {
+				continue
+			}
+			data, err := os.ReadFile(abs)
+			if err != nil {
+				continue
+			}
+			canon, err := e.toCanonical(a, key.SaveType, data)
+			if err != nil || vault.HashBytes(canon) == sha || validate.Bytes(canon, kindOf(key)) != nil {
+				continue
+			}
+			if sync, err := db.GetSyncState(ctx, e.store.DB, d.ID, key); err == nil && sync.LastSyncedSHA256 == vault.HashBytes(canon) {
+				continue // already known to the hub
+			}
+			best, bestDev, bestRel = st.ModTime(), d.ID, rel
+		}
+	}
+	return bestDev, bestRel, bestDev != ""
+}
+
+func kindOf(k db.SaveKey) validate.Kind {
+	if k.SaveType == db.SaveState {
+		return validate.State
+	}
+	return validate.Battery
 }

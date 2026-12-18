@@ -16,6 +16,7 @@ import (
 	"savehub/internal/adapter"
 	"savehub/internal/db"
 	"savehub/internal/engine"
+	"savehub/internal/syncthing"
 )
 
 // MatchedFile is a device file mapped onto an adapter.
@@ -52,13 +53,26 @@ type Report struct {
 	Unmatched         []string      `json:"unmatched_paths"`
 	SyncConflicts     []MatchedFile `json:"sync_conflict_files"`
 	ZeroByte          []string      `json:"zero_byte_files"`
+	MigrationWarnings []string      `json:"migration_warnings"`
+	Syncthing         []FolderCheck `json:"syncthing_folders,omitempty"`
 	Games             int           `json:"matched_games"`
 }
 
-// Run walks every registered device folder read-only.
-func Run(ctx context.Context, store *db.Store, devicesDir string) (*Report, error) {
+// FolderCheck is the Syncthing-side readiness of one device folder.
+type FolderCheck struct {
+	Device   string `json:"device"`
+	FolderID string `json:"folder_id"`
+	Ready    bool   `json:"ready_for_pushes"`
+	Reason   string `json:"reason,omitempty"`
+	Path     string `json:"syncthing_path,omitempty"`
+	Remotes  int    `json:"remote_devices"`
+}
+
+// Run walks every registered device folder read-only. If st is non-nil the
+// Syncthing folder of every device is checked as well (read-only API calls).
+func Run(ctx context.Context, store *db.Store, devicesDir string, st *syncthing.Client) (*Report, error) {
 	r := &Report{DevicesDir: devicesDir, Matched: []MatchedFile{}, UnknownStems: []UnknownStem{}, Unmatched: []string{},
-		SyncConflicts: []MatchedFile{}, ZeroByte: []string{}}
+		SyncConflicts: []MatchedFile{}, ZeroByte: []string{}, MigrationWarnings: []string{}}
 	devs, err := db.ListDevices(ctx, store.DB)
 	if err != nil {
 		return nil, err
@@ -66,6 +80,39 @@ func Run(ctx context.Context, store *db.Store, devicesDir string) (*Report, erro
 	games, err := db.ListGames(ctx, store.DB)
 	if err != nil {
 		return nil, err
+	}
+	overlaps := engine.RootOverlaps(devicesDir, devs)
+	for _, d := range devs {
+		if why, bad := overlaps[d.ID]; bad {
+			r.MigrationWarnings = append(r.MigrationWarnings, fmt.Sprintf("device %s: %s. SaveHub will not route it; give every device its own Syncthing folder", d.ID, why))
+		}
+		if d.SyncthingFolderID == "" {
+			r.MigrationWarnings = append(r.MigrationWarnings, fmt.Sprintf("device %s has no syncthing_folder_id; SaveHub will hold back all pushes to it", d.ID))
+		}
+	}
+	if st != nil {
+		my, _ := st.MyID(ctx)
+		for _, d := range devs {
+			if d.SyncthingFolderID == "" {
+				continue
+			}
+			fc := FolderCheck{Device: d.ID, FolderID: d.SyncthingFolderID}
+			fc.Ready, fc.Reason = st.Readiness(ctx, d.SyncthingFolderID)
+			if f, err := st.FolderConfig(ctx, d.SyncthingFolderID); err == nil {
+				fc.Path = f.Path
+				for _, x := range f.Devices {
+					if x.DeviceID != my {
+						fc.Remotes++
+					}
+				}
+				if fc.Remotes > 1 {
+					r.MigrationWarnings = append(r.MigrationWarnings, fmt.Sprintf(
+						"device %s: Syncthing folder %s is shared with %d remote devices; a SaveHub device folder must be shared with exactly one device (this looks like an old shared saves folder)",
+						d.ID, d.SyncthingFolderID, fc.Remotes))
+				}
+			}
+			r.Syncthing = append(r.Syncthing, fc)
+		}
 	}
 	registeredRoots := map[string]bool{}
 	unknown := map[string]*UnknownStem{}
@@ -219,6 +266,15 @@ func WriteTable(w io.Writer, r *Report) {
 	}
 	for _, s := range r.AdapterErrors {
 		fmt.Fprintf(tw, "ERROR %s\n", s)
+	}
+	for _, s := range r.MigrationWarnings {
+		fmt.Fprintf(tw, "WARN %s\n", s)
+	}
+	if len(r.Syncthing) > 0 {
+		fmt.Fprintf(tw, "\nSYNCTHING FOLDERS\nDEVICE\tFOLDER\tREMOTES\tREADY\tREASON\n")
+		for _, f := range r.Syncthing {
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%v\t%s\n", f.Device, f.FolderID, f.Remotes, f.Ready, f.Reason)
+		}
 	}
 	fmt.Fprintf(tw, "\nMATCHED (%d files, %d known games)\nDEVICE\tKIND\tSYSTEM\tCORE\tSLOT\tGAME\tPATH\n", len(r.Matched), r.Games)
 	for _, m := range r.Matched {

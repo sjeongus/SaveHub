@@ -38,6 +38,48 @@ The daemon reloads devices and adapters when you change them through the API or 
 
 **Existing Syncthing install:** use `docker compose -f docker-compose.external.yml up -d`. Set `SYNCTHING_URL`, `SYNCTHING_API_KEY` and `DEVICES_HOST_DIR` (the host directory that holds Syncthing's per-device folders).
 
+## Migrating from an existing Syncthing setup
+
+You can move to SaveHub without risk to the setup you have today.
+
+**What SaveHub never does**
+
+* It never changes Syncthing's configuration. It only reads Syncthing's status and events, and asks Syncthing to rescan a path.
+* It never touches anything outside `DEVICES_DIR` (`/devices`).
+* It never propagates a deletion from one device to another.
+* It never overwrites a device file whose exact bytes it hasn't already snapshotted. The exceptions are empty placeholder files, and files you explicitly told it to replace by resolving a conflict.
+* It never pushes into a device folder until Syncthing reports that folder is fully in sync with its device. That means the folder exists and isn't paused, it is Send & Receive, the device has sent its file index, and the hub isn't waiting on any uploads. Until then, pushes to that device wait. **Setup → Devices** and `GET /api/status` show the reason. Without this check, a push could land before the device's own save has uploaded, and Syncthing would turn the device's real save into a conflict copy.
+* It never routes two devices whose folders are the same or nested, such as an old shared saves folder registered twice. Those devices are excluded and flagged.
+
+**Recommended path**
+
+1. **Leave the old setup running.** Removing or pausing a folder in Syncthing never deletes files, so you can always go back.
+2. **Add one new folder per device**, shared only between that device and the hub. On the device, point it at the frontend's existing base directory. On the hub, start with an empty `/devices/<device_id>`. Make the old shared folder Receive Only on each device, or pause it, so the two don't fight.
+3. **Register the devices and adapters with no subscriptions.** In this observe-only mode, SaveHub snapshots every save into history and writes nothing to any device.
+4. **Preview the move.** `savehub scan-dry-run --format table` lists unknown game names (with alias suggestions), leftover conflict copies, empty files, and misconfigured folders. `savehub simulate` runs the real engine against a throwaway copy of your database and saves. It reports every file it would create or modify, every conflict it would open, and a data-loss check. Add aliases until the report looks right.
+5. **Subscribe** systems or games in the Matrix. The first time a save is adopted, the newest copy across all devices becomes active. Devices without that save get it. Older differing copies are never overwritten: each becomes a conflict for you to review side by side.
+6. **When you're happy**, remove the old shared folder from Syncthing on each device. Its files stay on disk.
+
+To roll back, stop SaveHub and remove the per-device folders. Your old folder and every file are untouched. `/data/history` keeps a copy of every revision SaveHub ever saw.
+
+**Try it on fake installs**
+
+`go run ./cmd/fakesetup -out ./fake` builds three realistic scenarios:
+
+* **`migration`**: four devices coming off an old shared folder, with aliases, diverged saves, a leftover conflict copy, a corrupt state, an empty file, unknown games and ROM noise.
+* **`observe-first`**: the same files with no subscriptions.
+* **`shared-folder`**: a misconfiguration.
+
+Then point SaveHub at one of them:
+
+```sh
+DB_PATH=fake/migration/config/savehub.db DATA_DIR=fake/migration/data DEVICES_DIR=fake/migration/devices savehub simulate
+```
+
+The `internal/simulate` tests run all three scenarios. Each test asserts that no real file was touched, that no data was lost, which conflicts are expected, and that the newest copy won.
+
+`DRY_RUN=true` is a decision log for the live daemon: each file is judged against the current state on its own. Use `simulate` when you want the full chain of promotions, pushes and resulting conflicts.
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -54,7 +96,7 @@ The daemon reloads devices and adapters when you change them through the API or 
 | `AUTO_CREATE_GAMES` | `false` | Register unknown stems as new games. When off, they appear under **Setup → Unmatched** |
 | `RESCAN_INTERVAL_MINUTES` | `10` | Safety-net full rescan (`0` disables it) |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
-| `PUID` / `PGID` / `TZ` | `1000` / `1000` / `UTC` | linuxserver-style user mapping. Match these to Syncthing |
+| `PUID` / `PGID` / `TZ` | `1000` / `1000` / `UTC` | linuxserver-style user mapping. Match these to Syncthing. `/devices` must be writable by this user. SaveHub never changes its ownership |
 
 ## Adapters and path templates
 
@@ -113,7 +155,8 @@ Resolved Syncthing conflict copies are deleted from the device after SaveHub ver
 ## CLI
 
 ```
-savehub serve | migrate | scan-dry-run [--format json|table] | add-device | add-adapter | add-game | add-alias | healthcheck | version
+savehub serve | migrate | scan-dry-run [--format json|table] | simulate [--format table|json] [--keep] [--verbose]
+        | add-device | add-adapter | add-game | add-alias | healthcheck | version
 ```
 
 ## REST API
@@ -121,7 +164,7 @@ savehub serve | migrate | scan-dry-run [--format json|table] | add-device | add-
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/health` | 200 only if SQLite is OK and Syncthing `/rest/system/ping` succeeds. Otherwise 503 |
-| `GET /api/status` | Queue length, open conflicts, unmatched count, DRY_RUN flag |
+| `GET /api/status` | Queue length, open conflicts, unmatched count, DRY_RUN flag, devices whose pushes are waiting (with the reason), and disabled devices |
 | `GET/POST /api/devices` | List or upsert devices |
 | `GET/POST /api/adapters` | List or upsert adapters. POST accepts `preset` and `core_dir` |
 | `DELETE /api/adapters/{id}` | Delete an adapter |

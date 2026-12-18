@@ -318,9 +318,16 @@ async function viewSetup(el) {
   }
   html += `</div>`;
 
-  html += `<div class="panel"><h3>Devices</h3><table><thead><tr><th>ID</th><th>Name</th><th>Syncthing folder</th><th>Root</th><th></th></tr></thead><tbody>`;
+  const st = await api("GET", "/api/status");
+  const devState = (id) =>
+    st.disabled && st.disabled[id]
+      ? `<span class="pill warn" title="${esc(st.disabled[id])}">disabled: overlapping folder</span>`
+      : st.deferred && st.deferred[id]
+      ? `<span class="pill warn">pushes waiting</span> <span class="muted">${esc(st.deferred[id])}</span>`
+      : `<span class="pill ok">ok</span>`;
+  html += `<div class="panel"><h3>Devices</h3><table><thead><tr><th>ID</th><th>Name</th><th>Syncthing folder</th><th>Root</th><th>Status</th><th></th></tr></thead><tbody>`;
   for (const d of devices)
-    html += `<tr><td class="mono">${esc(d.id)}</td><td>${esc(d.display_name)}</td><td class="mono">${esc(d.syncthing_folder_id)}</td><td class="mono">${esc(d.root_path)}</td>
+    html += `<tr><td class="mono">${esc(d.id)}</td><td>${esc(d.display_name)}</td><td class="mono">${esc(d.syncthing_folder_id)}</td><td class="mono">${esc(d.root_path)}</td><td>${devState(d.id)}</td>
       <td><button class="small" data-rescan="${esc(d.id)}">Rescan</button></td></tr>`;
   html += `</tbody></table>
     <form class="inline" id="fdev" style="margin-top:12px">

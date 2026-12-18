@@ -100,12 +100,12 @@ func (e *Engine) pushTo(ctx context.Context, d db.Device, a db.Adapter, game db.
 	if err != nil {
 		return err
 	}
-	if stem == "" {
-		stem = game.CanonicalStem
-	}
 	tmpl := a.BatteryTemplate
 	if key.SaveType == db.SaveState {
 		tmpl = a.StateTemplate
+	}
+	if stem == "" {
+		stem = e.discoverStem(ctx, d, a, game, tmpl, key.Slot)
 	}
 	rel, err := adapter.Render(tmpl, a.BatteryExt, a.CoreName, stem, key.Slot)
 	if err != nil {
@@ -131,7 +131,8 @@ func (e *Engine) pushTo(ctx context.Context, d db.Device, a db.Adapter, game db.
 			return nil
 		}
 		forced := forceRel == cacheKey(d.ID, rel)
-		known := exSHA == sync.LastPushedFileSHA256 || exSHA == sync.LastSyncedSHA256
+		// An empty file holds no data (emulators often create empty .srm files).
+		known := exSHA == sync.LastPushedFileSHA256 || exSHA == sync.LastSyncedSHA256 || len(existing) == 0
 		if !known && !forced {
 			e.log.Warn("target holds un-ingested content; not overwriting", "device", d.ID, "path", rel)
 			e.q.add(d.ID, rel)
@@ -158,6 +159,10 @@ func (e *Engine) pushTo(ctx context.Context, d db.Device, a db.Adapter, game db.
 
 	if e.cfg.DryRun {
 		e.log.Info("DRY-RUN would push", "device", d.ID, "path", rel, "sha", short(rev.SHA256))
+		return nil
+	}
+	if ok, why := e.ready(ctx, d); !ok {
+		e.deferPush(d.ID, why)
 		return nil
 	}
 	if err := vault.AtomicWrite(abs, data); err != nil {
@@ -200,6 +205,9 @@ func (e *Engine) hintScan(d db.Device, rel string) {
 func (e *Engine) ReconcileAll(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.readyMu.Lock()
+	e.deferred = map[string]string{} // re-populated by pushes that still cannot happen
+	e.readyMu.Unlock()
 	return e.reconcileWhere(ctx, func(db.ActiveSave) bool { return true })
 }
 
@@ -217,4 +225,34 @@ func (e *Engine) reconcileWhere(ctx context.Context, keep func(db.ActiveSave) bo
 		}
 	}
 	return nil
+}
+
+// discoverStem finds which of the game's known stems (canonical + aliases) the
+// device already uses for this adapter, by looking for an existing battery
+// save or state. Falls back to the canonical stem. Prevents creating a second
+// file under a different name when the device uses an alias ROM filename.
+func (e *Engine) discoverStem(ctx context.Context, d db.Device, a db.Adapter, game db.Game, tmpl string, slot int) string {
+	stems, err := db.StemsForGame(ctx, e.store.DB, game)
+	if err != nil || len(stems) == 0 {
+		return game.CanonicalStem
+	}
+	root := e.DeviceRoot(d)
+	probe := func(t string, s int) string {
+		for _, stem := range stems {
+			if rel, err := adapter.Render(t, a.BatteryExt, a.CoreName, stem, s); err == nil {
+				if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err == nil {
+					return stem
+				}
+			}
+		}
+		return ""
+	}
+	// Same file first, then the battery save as a hint for states (and vice versa).
+	if s := probe(tmpl, slot); s != "" {
+		return s
+	}
+	if s := probe(a.BatteryTemplate, db.SlotBattery); s != "" {
+		return s
+	}
+	return game.CanonicalStem
 }

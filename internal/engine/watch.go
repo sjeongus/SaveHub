@@ -50,7 +50,12 @@ func (e *Engine) Watch(ctx context.Context) error {
 			if !ok {
 				return
 			}
+			e.RefreshWatches() // the folder may have just been created
 			if item == "" {
+				e.InvalidateReady(dev)
+				if _, waiting := e.Deferred()[dev]; waiting {
+					go e.ReconcileAll(ctx)
+				}
 				if _, err := e.RescanDevice(dev, false); err != nil {
 					e.log.Debug("rescan on idle", "device", dev, "err", err)
 				}
@@ -87,6 +92,7 @@ func (e *Engine) RefreshWatches() {
 	}
 	if e.watched == nil {
 		e.watched = map[string]bool{}
+		e.missingLogged = map[string]bool{}
 	}
 	for _, id := range e.deviceIDs() {
 		d, _, _ := e.device(id)
@@ -95,11 +101,19 @@ func (e *Engine) RefreshWatches() {
 			continue
 		}
 		if _, err := os.Stat(root); err != nil {
-			e.log.Warn("device folder missing; will retry on next refresh", "device", id, "path", root)
+			if !e.missingLogged[root] {
+				e.log.Warn("device folder does not exist yet (waiting for Syncthing to create it)", "device", id, "path", root)
+				e.missingLogged[root] = true
+			}
 			continue
 		}
 		e.addTree(e.watcher, root)
 		e.watched[root] = true
+		if e.missingLogged[root] {
+			e.log.Info("device folder appeared; watching and scanning it", "device", id, "path", root)
+			delete(e.missingLogged, root)
+		}
+		go e.RescanDevice(id, false)
 	}
 }
 

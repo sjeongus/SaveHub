@@ -13,7 +13,10 @@ RUN CGO_ENABLED=0 go test ./... \
 # ---- runtime ----
 FROM alpine:3.22
 RUN apk add --no-cache tzdata su-exec ca-certificates \
- && mkdir -p /config /data /devices
+ && mkdir -p /config /data
+# NOTE: /devices is deliberately neither created nor declared as a VOLUME here.
+# Docker copies an image directory's root ownership into an empty named volume
+# on first mount, which would lock Syncthing out of its own device folders.
 COPY --from=build /out/savehub /usr/local/bin/savehub
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
@@ -29,7 +32,7 @@ ENV PORT=8080 \
     PGID=1000 \
     TZ=UTC
 
-VOLUME ["/config", "/data", "/devices"]
+VOLUME ["/config", "/data"]
 EXPOSE 8080
 HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 CMD ["savehub", "healthcheck"]
 ENTRYPOINT ["/entrypoint.sh"]

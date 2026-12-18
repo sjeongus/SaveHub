@@ -21,6 +21,7 @@ import (
 	"savehub/internal/db"
 	"savehub/internal/engine"
 	"savehub/internal/scan"
+	"savehub/internal/simulate"
 	"savehub/internal/syncthing"
 	"savehub/web"
 )
@@ -36,6 +37,9 @@ Commands:
   migrate        Create or migrate the SQLite schema.
   scan-dry-run   Walk DEVICES_DIR read-only and report matches, unknown stems,
                  sync-conflict files and zero-byte files.  [--format json|table]
+  simulate       Preview everything SaveHub would do (promotions, pushes, conflicts) in a
+                 throwaway sandbox clone of the DB and device saves; nothing real is
+                 touched. Reports a data-loss check.  [--format table|json] [--keep] [--verbose]
   add-device     Register a device:  --id --name --folder <syncthing folder id> [--root] [--subscribe gba,snes]
   add-adapter    Add a path adapter: --device --system --core [--preset retroarch|retroarch-flat|onion|muos --core-dir]
                  or custom --battery --state --thumb templates; [--ext .srm --core-version --converter]
@@ -64,6 +68,8 @@ func main() {
 		err = migrate(log)
 	case "scan-dry-run":
 		err = scanDryRun(args)
+	case "simulate":
+		err = simulateCmd(args, log)
 	case "add-device":
 		err = addDevice(args)
 	case "add-adapter":
@@ -165,7 +171,7 @@ func serve(log *slog.Logger) error {
 		return err
 	}
 	if cfg.DryRun {
-		log.Warn("DRY_RUN enabled: no files or database rows will be written")
+		log.Warn("DRY_RUN enabled: no files or database rows will be written. Each file is judged against the current state in isolation; for an exact end-to-end preview (promotions, pushes, resulting conflicts) run `savehub simulate`")
 	}
 	go eng.Run(ctx)
 	if err := eng.Watch(ctx); err != nil {
@@ -203,7 +209,11 @@ func scanDryRun(args []string) error {
 		return err
 	}
 	defer store.Close()
-	rep, err := scan.Run(context.Background(), store, cfg.DevicesDir)
+	var st *syncthing.Client
+	if cfg.SyncthingURL != "" && cfg.SyncthingAPIKey != "" {
+		st = syncthing.New(cfg.SyncthingURL, cfg.SyncthingAPIKey)
+	}
+	rep, err := scan.Run(context.Background(), store, cfg.DevicesDir, st)
 	if err != nil {
 		return err
 	}
@@ -214,6 +224,36 @@ func scanDryRun(args []string) error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(rep)
+}
+
+func simulateCmd(args []string, log *slog.Logger) error {
+	fs := flag.NewFlagSet("simulate", flag.ExitOnError)
+	format := fs.String("format", "table", "table or json")
+	keep := fs.Bool("keep", false, "keep the sandbox directory")
+	verbose := fs.Bool("verbose", false, "print the engine log")
+	fs.Parse(args)
+	cfg, _ := config.Load(false)
+	opt := simulate.Options{Keep: *keep}
+	if *verbose {
+		opt.Log = log
+	}
+	rep, err := simulate.Run(context.Background(), cfg, opt)
+	if err != nil {
+		return err
+	}
+	if *format == "json" {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(rep); err != nil {
+			return err
+		}
+	} else {
+		simulate.WriteTable(os.Stdout, rep)
+	}
+	if len(rep.LostFiles) > 0 {
+		return fmt.Errorf("simulation found %d file(s) whose bytes would be lost", len(rep.LostFiles))
+	}
+	return nil
 }
 
 func addDevice(args []string) error {
@@ -241,6 +281,9 @@ func addDevice(args []string) error {
 	}
 	if d.RootPath == "" {
 		d.RootPath = d.ID
+	}
+	if err := api.CheckDeviceRoot(ctx, store.DB, cfg.DevicesDir, d); err != nil {
+		return err
 	}
 	if err := db.UpsertDevice(ctx, store.DB, d); err != nil {
 		return err

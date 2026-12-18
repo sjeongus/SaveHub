@@ -18,6 +18,26 @@ import (
 // Vault is rooted at DATA_DIR/history.
 type Vault struct {
 	Root string
+	// Fallback is an optional read-only history root consulted when a file is
+	// not under Root (used by `savehub simulate` to read real history without
+	// writing to it).
+	Fallback string
+}
+
+// readPath returns the existing location of rel (Root first, then Fallback).
+func (v *Vault) readPath(rel string) (string, error) {
+	p, err := v.Abs(rel)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(p); err != nil && v.Fallback != "" {
+		if fp, ferr := SafeJoin(v.Fallback, rel); ferr == nil {
+			if _, serr := os.Stat(fp); serr == nil {
+				return fp, nil
+			}
+		}
+	}
+	return p, nil
 }
 
 // HashFile returns the SHA-256 and size of a file.
@@ -85,7 +105,7 @@ func SafeJoin(root, rel string) (string, error) {
 
 // Exists verifies a history file exists and (if sha given) matches it.
 func (v *Vault) Exists(rel, sha string) bool {
-	p, err := v.Abs(rel)
+	p, err := v.readPath(rel)
 	if err != nil {
 		return false
 	}
@@ -99,7 +119,7 @@ func (v *Vault) Exists(rel, sha string) bool {
 
 // ReadFile reads a history file.
 func (v *Vault) ReadFile(rel string) ([]byte, error) {
-	p, err := v.Abs(rel)
+	p, err := v.readPath(rel)
 	if err != nil {
 		return nil, err
 	}

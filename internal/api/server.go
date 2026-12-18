@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -126,6 +127,8 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"open_conflicts": len(open),
 		"unmatched":      len(um),
 		"converters":     plugins.ConverterIDs(),
+		"deferred":       s.e.Deferred(),
+		"disabled":       s.e.Disabled(),
 	})
 }
 
@@ -157,12 +160,35 @@ func (s *Server) upsertDevice(w http.ResponseWriter, r *http.Request) {
 	if d.RootPath == "" {
 		d.RootPath = d.ID
 	}
+	if err := CheckDeviceRoot(ctxOf(r), s.e.Store().DB, s.e.Config().DevicesDir, d); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	if err := db.UpsertDevice(ctxOf(r), s.e.Store().DB, d); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 	s.reload(r)
 	writeJSON(w, http.StatusOK, d)
+}
+
+// CheckDeviceRoot rejects a device whose folder equals or nests with another
+// device's folder (typically an old shared Syncthing folder registered twice).
+func CheckDeviceRoot(ctx context.Context, q db.DBTX, devicesDir string, d db.Device) error {
+	devs, err := db.ListDevices(ctx, q)
+	if err != nil {
+		return err
+	}
+	all := []db.Device{d}
+	for _, x := range devs {
+		if x.ID != d.ID {
+			all = append(all, x)
+		}
+	}
+	if why, bad := engine.RootOverlaps(devicesDir, all)[d.ID]; bad {
+		return fmt.Errorf("device %s: %s; every device needs its own, separate Syncthing folder", d.ID, why)
+	}
+	return nil
 }
 
 // ValidateDeviceID enforces simple, path-safe device ids.

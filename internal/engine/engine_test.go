@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"savehub/internal/adapter"
 	"savehub/internal/config"
@@ -89,6 +90,12 @@ func (h *harness) write(device, rel string, data []byte) {
 	p := h.path(device, rel)
 	must(h.t, os.MkdirAll(filepath.Dir(p), 0o755))
 	must(h.t, os.WriteFile(p, data, 0o644))
+}
+
+func (h *harness) age(device, rel string, d time.Duration) {
+	h.t.Helper()
+	t := time.Now().Add(-d)
+	must(h.t, os.Chtimes(h.path(device, rel), t, t))
 }
 
 func (h *harness) read(device, rel string) []byte {
@@ -215,6 +222,7 @@ func TestNewDeviceWithExistingSaveConflicts(t *testing.T) {
 	h := newHarness(t)
 	h.write("deck", deckSave, []byte("deck-save"))
 	h.write("miyoo", miyooSave, []byte("miyoo-save"))
+	h.age("miyoo", miyooSave, 2*time.Hour)  // deck's copy is the newest
 	h.ingest("deck", deckSave, OutPromoted) // push to miyoo must NOT clobber its unknown file
 	if !bytes.Equal(h.read("miyoo", miyooSave), []byte("miyoo-save")) {
 		t.Fatal("un-ingested device file was overwritten")
@@ -386,5 +394,113 @@ func TestUnknownGameWithoutAutoCreate(t *testing.T) {
 	// The device's own stem is used when pushing back; others fall back to canonical.
 	if !h.exists("miyoo", "Saves/CurrentProfile/saves/gpSP/Unbound.srm") {
 		t.Fatal("expected canonical stem on device without known stem")
+	}
+}
+
+// Migrating from an existing setup: two devices hold different copies of a save
+// nobody has adopted yet. Whatever order the files are seen in, the newest copy
+// wins, devices without a copy get it, and the older copy becomes a conflict.
+// Nothing is overwritten.
+func TestAdoptionPrefersNewestCopy(t *testing.T) {
+	for _, first := range []string{"deck", "miyoo"} {
+		t.Run("first="+first, func(t *testing.T) {
+			h := newHarness(t)
+			h.write("deck", deckSave, []byte("deck-old"))
+			h.write("miyoo", miyooSave, []byte("miyoo-new"))
+			h.age("deck", deckSave, 48*time.Hour)
+			if first == "deck" {
+				h.e.ProcessPath(h.ctx, "deck", deckSave)
+				h.e.ProcessPath(h.ctx, "miyoo", miyooSave)
+			} else {
+				h.e.ProcessPath(h.ctx, "miyoo", miyooSave)
+				h.e.ProcessPath(h.ctx, "deck", deckSave)
+			}
+			a, err := db.GetActive(h.ctx, h.e.store.DB, db.SaveKey{GameID: "gba/pokemon_unbound", SaveType: "battery", Slot: -1})
+			must(t, err)
+			if a.ActiveSHA256 != vault.HashBytes([]byte("miyoo-new")) {
+				t.Fatal("newest copy should be active")
+			}
+			if !bytes.Equal(h.read("deck", deckSave), []byte("deck-old")) {
+				t.Fatal("older copy must not be overwritten before review")
+			}
+			if !bytes.Equal(h.read("muos", muosSave), []byte("miyoo-new")) {
+				t.Fatal("device without a copy should receive the newest")
+			}
+			cs := h.openConflicts()
+			if len(cs) != 1 || cs[0].DeviceID != "deck" {
+				t.Fatalf("want one conflict for deck, got %+v", cs)
+			}
+		})
+	}
+}
+
+// Pushes are held back while a device's Syncthing folder is not in sync, and
+// delivered once it is.
+func TestPushDeferredUntilFolderReady(t *testing.T) {
+	h := newHarness(t)
+	ready := false
+	h.e.Ready = func(_ context.Context, d db.Device) (bool, string) {
+		if d.ID == "miyoo" && !ready {
+			return false, "initial sync in progress"
+		}
+		return true, ""
+	}
+	h.write("deck", deckSave, []byte("v1"))
+	h.ingest("deck", deckSave, OutPromoted)
+	if h.exists("miyoo", miyooSave) {
+		t.Fatal("pushed into a folder that is not ready")
+	}
+	if _, waiting := h.e.Deferred()["miyoo"]; !waiting {
+		t.Fatal("miyoo should be listed as deferred")
+	}
+	if !h.exists("muos", muosSave) {
+		t.Fatal("ready devices should still receive the push")
+	}
+	ready = true
+	h.e.InvalidateReady("miyoo")
+	must(t, h.e.ReconcileAll(h.ctx))
+	if !bytes.Equal(h.read("miyoo", miyooSave), []byte("v1")) {
+		t.Fatal("deferred push not delivered once ready")
+	}
+	if len(h.e.Deferred()) != 0 {
+		t.Fatal("deferred list should be empty")
+	}
+}
+
+func TestOverlappingDeviceFoldersAreExcluded(t *testing.T) {
+	h := newHarness(t)
+	must(t, db.UpsertDevice(h.ctx, h.e.store.DB, db.Device{ID: "old_shared", DisplayName: "x", RootPath: "deck"}))
+	must(t, h.e.Reload(h.ctx))
+	dis := h.e.Disabled()
+	if _, ok := dis["deck"]; !ok {
+		t.Fatalf("deck should be disabled, got %v", dis)
+	}
+	if _, ok := dis["old_shared"]; !ok {
+		t.Fatalf("old_shared should be disabled, got %v", dis)
+	}
+	h.write("deck", deckSave, []byte("v1"))
+	h.ingest("deck", deckSave, OutIgnored)
+}
+
+func TestAliasStemAndEmptyPlaceholder(t *testing.T) {
+	h := newHarness(t)
+	must(t, db.InsertGame(h.ctx, h.e.store.DB, db.Game{ID: "gba/emerald", SystemID: "gba", CanonicalStem: "Pokemon - Emerald Version (USA, Europe)"}))
+	must(t, db.AddAlias(h.ctx, h.e.store.DB, "gba", "Pokemon Emerald", "gba/emerald"))
+	deck := "saves/mGBA/Pokemon - Emerald Version (USA, Europe).srm"
+	miyooAlias := "Saves/CurrentProfile/saves/gpSP/Pokemon Emerald.srm"
+	muosEmpty := "MUOS/save/file/mGBA/Pokemon - Emerald Version (USA, Europe).srm"
+	h.write("deck", deck, []byte("emerald-v2"))
+	h.write("miyoo", miyooAlias, []byte("emerald-v1"))
+	h.age("miyoo", miyooAlias, time.Hour)
+	h.write("muos", muosEmpty, nil)
+	h.ingest("deck", deck, OutPromoted)
+	if h.exists("miyoo", "Saves/CurrentProfile/saves/gpSP/Pokemon - Emerald Version (USA, Europe).srm") {
+		t.Fatal("push created a duplicate under the canonical name instead of using the device's alias")
+	}
+	if !bytes.Equal(h.read("miyoo", miyooAlias), []byte("emerald-v1")) {
+		t.Fatal("un-ingested alias file must not be overwritten")
+	}
+	if !bytes.Equal(h.read("muos", muosEmpty), []byte("emerald-v2")) {
+		t.Fatal("empty placeholder should be replaced")
 	}
 }

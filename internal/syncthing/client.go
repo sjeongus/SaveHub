@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -148,6 +149,9 @@ func (c *Client) Subscribe(ctx context.Context, log *slog.Logger, h Handler) {
 				return
 			}
 			log.Warn("syncthing events", "err", err, "retry_in", backoff)
+			// Syncthing may have restarted, which resets event IDs; start over
+			// (replayed events are harmless: ingestion is idempotent).
+			since = 0
 			select {
 			case <-ctx.Done():
 				return
@@ -178,4 +182,130 @@ func (c *Client) Subscribe(ctx context.Context, log *slog.Logger, h Handler) {
 			}
 		}
 	}
+}
+
+// FolderConfig is the subset of /rest/config/folders/{id} SaveHub inspects.
+type FolderConfig struct {
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	Path    string `json:"path"`
+	Type    string `json:"type"` // sendreceive | sendonly | receiveonly | receiveencrypted
+	Paused  bool   `json:"paused"`
+	Devices []struct {
+		DeviceID string `json:"deviceID"`
+	} `json:"devices"`
+}
+
+// ErrFolderNotFound means Syncthing has no folder with that ID.
+var ErrFolderNotFound = fmt.Errorf("folder not configured in syncthing")
+
+// FolderConfig fetches one folder's configuration.
+func (c *Client) FolderConfig(ctx context.Context, id string) (FolderConfig, error) {
+	var f FolderConfig
+	err := c.do(ctx, http.MethodGet, "/rest/config/folders/"+url.PathEscape(id), nil, &f)
+	if err != nil && strings.Contains(err.Error(), "404") {
+		return f, ErrFolderNotFound
+	}
+	return f, err
+}
+
+// MyID returns this Syncthing instance's device ID.
+func (c *Client) MyID(ctx context.Context) (string, error) {
+	var s struct {
+		MyID string `json:"myID"`
+	}
+	err := c.do(ctx, http.MethodGet, "/rest/system/status", nil, &s)
+	return s.MyID, err
+}
+
+// FolderStatus is the subset of /rest/db/status SaveHub inspects.
+type FolderStatus struct {
+	State          string `json:"state"`
+	NeedTotalItems int    `json:"needTotalItems"`
+	Errors         int    `json:"errors"`
+}
+
+// FolderStatus fetches the hub-side state of a folder.
+func (c *Client) FolderStatus(ctx context.Context, id string) (FolderStatus, error) {
+	var s FolderStatus
+	err := c.do(ctx, http.MethodGet, "/rest/db/status", url.Values{"folder": {id}}, &s)
+	return s, err
+}
+
+// Completion is the subset of /rest/db/completion SaveHub inspects.
+type Completion struct {
+	Completion  float64 `json:"completion"`
+	NeedItems   int     `json:"needItems"`
+	RemoteState string  `json:"remoteState"` // valid | unknown | notSharing | paused (Syncthing >= 1.21)
+}
+
+// Completion reports how far a remote device is with a folder.
+func (c *Client) Completion(ctx context.Context, folder, device string) (Completion, error) {
+	var r Completion
+	err := c.do(ctx, http.MethodGet, "/rest/db/completion", url.Values{"folder": {folder}, "device": {device}}, &r)
+	return r, err
+}
+
+// Readiness decides whether SaveHub may write into a device folder now.
+// A folder is ready only when:
+//   - Syncthing knows the folder and it is not paused,
+//   - its type lets hub-side writes reach the device (sendreceive or sendonly),
+//   - every remote device sharing it has sent its index (remoteState "valid"),
+//     so the hub knows what the device already has, and
+//   - the hub is idle and needs nothing from the remote (no pending uploads
+//     from the device that a push could collide with).
+//
+// This protects migrations: SaveHub never pushes into a folder whose initial
+// Syncthing sync with the device has not finished, which would otherwise make
+// Syncthing turn the device's own save into a conflict copy.
+func (c *Client) Readiness(ctx context.Context, folderID string) (bool, string) {
+	f, err := c.FolderConfig(ctx, folderID)
+	if err != nil {
+		return false, err.Error()
+	}
+	if f.Paused {
+		return false, "folder is paused"
+	}
+	if f.Type != "sendreceive" && f.Type != "sendonly" {
+		return false, fmt.Sprintf("folder type %q cannot send hub writes (use Send & Receive)", f.Type)
+	}
+	my, err := c.MyID(ctx)
+	if err != nil {
+		return false, err.Error()
+	}
+	remotes := 0
+	for _, d := range f.Devices {
+		if d.DeviceID == my {
+			continue
+		}
+		remotes++
+		comp, err := c.Completion(ctx, folderID, d.DeviceID)
+		if err != nil {
+			return false, err.Error()
+		}
+		if comp.RemoteState != "" && comp.RemoteState != "valid" {
+			return false, fmt.Sprintf("remote %s has not completed its index exchange (state %s)", shortID(d.DeviceID), comp.RemoteState)
+		}
+	}
+	if remotes == 0 {
+		return false, "folder is not shared with any remote device yet"
+	}
+	st, err := c.FolderStatus(ctx, folderID)
+	if err != nil {
+		return false, err.Error()
+	}
+	if st.State != "idle" {
+		return false, "folder state is " + st.State
+	}
+	if st.NeedTotalItems > 0 {
+		return false, fmt.Sprintf("hub still needs %d item(s) from the device", st.NeedTotalItems)
+	}
+	return true, ""
+}
+
+func shortID(id string) string {
+	if len(id) > 7 {
+		return id[:7]
+	}
+	return id
 }

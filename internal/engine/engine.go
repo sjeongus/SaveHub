@@ -42,9 +42,25 @@ type Engine struct {
 
 	q *queue
 
-	watchMu sync.Mutex
-	watcher *fsnotify.Watcher
-	watched map[string]bool
+	watchMu       sync.Mutex
+	watcher       *fsnotify.Watcher
+	watched       map[string]bool
+	missingLogged map[string]bool
+
+	// Ready decides whether SaveHub may write into a device folder right now
+	// (see syncthing.Client.Readiness). nil means always ready (CLI/tests).
+	Ready func(ctx context.Context, d db.Device) (bool, string)
+
+	readyMu    sync.Mutex
+	readyCache map[string]readyEntry
+	deferred   map[string]string // device -> why pushes are waiting
+	disabled   map[string]string // device -> why it is excluded from routing
+}
+
+type readyEntry struct {
+	ok     bool
+	reason string
+	at     time.Time
 }
 
 type fileStat struct {
@@ -55,15 +71,110 @@ type fileStat struct {
 // New builds an engine. Call Reload before use.
 func New(cfg config.Config, store *db.Store, st *syncthing.Client, log *slog.Logger) *Engine {
 	e := &Engine{
-		cfg:       cfg,
-		store:     store,
-		vault:     &vault.Vault{Root: cfg.HistoryDir()},
-		st:        st,
-		log:       log,
-		statCache: map[string]fileStat{},
+		cfg:        cfg,
+		store:      store,
+		vault:      &vault.Vault{Root: cfg.HistoryDir()},
+		st:         st,
+		log:        log,
+		statCache:  map[string]fileStat{},
+		readyCache: map[string]readyEntry{},
+		deferred:   map[string]string{},
+		disabled:   map[string]string{},
 	}
 	e.q = newQueue(cfg.Debounce, e.stable)
+	if st != nil {
+		e.Ready = func(ctx context.Context, d db.Device) (bool, string) {
+			if d.SyncthingFolderID == "" {
+				return false, "device has no syncthing_folder_id, so SaveHub cannot confirm its folder is in sync"
+			}
+			return st.Readiness(ctx, d.SyncthingFolderID)
+		}
+	}
 	return e
+}
+
+// ready reports (cached for 10s) whether pushes into d may happen now.
+func (e *Engine) ready(ctx context.Context, d db.Device) (bool, string) {
+	if e.Ready == nil {
+		return true, ""
+	}
+	e.readyMu.Lock()
+	if c, ok := e.readyCache[d.ID]; ok && time.Since(c.at) < 10*time.Second {
+		e.readyMu.Unlock()
+		return c.ok, c.reason
+	}
+	e.readyMu.Unlock()
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	ok, reason := e.Ready(cctx, d)
+	e.readyMu.Lock()
+	e.readyCache[d.ID] = readyEntry{ok, reason, time.Now()}
+	e.readyMu.Unlock()
+	return ok, reason
+}
+
+func (e *Engine) deferPush(device, reason string) {
+	e.readyMu.Lock()
+	defer e.readyMu.Unlock()
+	if e.deferred[device] != reason {
+		e.log.Warn("pushes to device deferred until its Syncthing folder is in sync", "device", device, "reason", reason)
+	}
+	e.deferred[device] = reason
+}
+
+// InvalidateReady forgets cached readiness (e.g. on a Syncthing state change).
+func (e *Engine) InvalidateReady(device string) {
+	e.readyMu.Lock()
+	defer e.readyMu.Unlock()
+	delete(e.readyCache, device)
+}
+
+// Deferred lists devices whose pushes are waiting, with the reason.
+func (e *Engine) Deferred() map[string]string {
+	e.readyMu.Lock()
+	defer e.readyMu.Unlock()
+	out := map[string]string{}
+	for k, v := range e.deferred {
+		out[k] = v
+	}
+	return out
+}
+
+// Disabled lists devices excluded from routing (overlapping folders), with the reason.
+func (e *Engine) Disabled() map[string]string {
+	e.cacheMu.RLock()
+	defer e.cacheMu.RUnlock()
+	out := map[string]string{}
+	for k, v := range e.disabled {
+		out[k] = v
+	}
+	return out
+}
+
+// RootOverlaps finds devices whose folders are identical or nested inside each
+// other. Such a pair would make SaveHub's pushes into one device show up as
+// incoming changes from another (and usually means an old shared Syncthing
+// folder was registered as a device). Returns device -> reason.
+func RootOverlaps(devicesDir string, devs []db.Device) map[string]string {
+	out := map[string]string{}
+	roots := make([]string, len(devs))
+	for i, d := range devs {
+		roots[i] = filepath.Clean(ResolveRoot(devicesDir, d))
+	}
+	for i := range devs {
+		for j := range devs {
+			if i == j {
+				continue
+			}
+			if roots[i] == roots[j] {
+				out[devs[i].ID] = fmt.Sprintf("folder %s is the same as device %s", roots[i], devs[j].ID)
+			} else if rel, err := filepath.Rel(roots[j], roots[i]); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+				out[devs[i].ID] = fmt.Sprintf("folder %s is inside device %s's folder", roots[i], devs[j].ID)
+				out[devs[j].ID] = fmt.Sprintf("folder %s contains device %s's folder", roots[j], devs[i].ID)
+			}
+		}
+	}
+	return out
 }
 
 // Vault exposes the history store (read-only use by the API).
@@ -92,7 +203,12 @@ func (e *Engine) Reload(ctx context.Context) error {
 	devices := map[string]db.Device{}
 	byFolder := map[string]string{}
 	matchers := map[string]*adapter.Matcher{}
+	disabled := RootOverlaps(e.cfg.DevicesDir, devs)
 	for _, d := range devs {
+		if why, bad := disabled[d.ID]; bad {
+			e.log.Error("device excluded from routing: overlapping folders", "device", d.ID, "reason", why)
+			continue
+		}
 		devices[d.ID] = d
 		if d.SyncthingFolderID != "" {
 			byFolder[d.SyncthingFolderID] = d.ID
@@ -104,7 +220,7 @@ func (e *Engine) Reload(ctx context.Context) error {
 		matchers[d.ID] = m
 	}
 	e.cacheMu.Lock()
-	e.devices, e.byFolder, e.matchers = devices, byFolder, matchers
+	e.devices, e.byFolder, e.matchers, e.disabled = devices, byFolder, matchers, disabled
 	e.cacheMu.Unlock()
 	return nil
 }
@@ -228,10 +344,22 @@ func (e *Engine) Enqueue(device, rel string) {
 func (e *Engine) Run(ctx context.Context) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
+	retry := time.NewTicker(30 * time.Second)
+	defer retry.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-retry.C:
+			e.RefreshWatches()
+			if len(e.Deferred()) > 0 {
+				e.readyMu.Lock()
+				e.readyCache = map[string]readyEntry{}
+				e.readyMu.Unlock()
+				if err := e.ReconcileAll(ctx); err != nil {
+					e.log.Error("deferred push retry", "err", err)
+				}
+			}
 		case <-t.C:
 			for _, it := range e.q.ready(time.Now()) {
 				e.ProcessPath(ctx, it.device, it.rel)
@@ -243,11 +371,26 @@ func (e *Engine) Run(ctx context.Context) {
 // QueueLen reports how many paths are waiting for debounce.
 func (e *Engine) QueueLen() int { return e.q.Len() }
 
-// Drain processes everything queued right now, ignoring debounce (CLI/tests).
-func (e *Engine) Drain(ctx context.Context) {
-	for _, it := range e.q.all() {
-		e.ProcessPath(ctx, it.device, it.rel)
+// Result is the outcome of ingesting one path.
+type Result struct {
+	Device  string  `json:"device"`
+	Path    string  `json:"path"`
+	Outcome Outcome `json:"outcome"`
+}
+
+// Drain processes the queue until it is empty, ignoring debounce (CLI, simulate, tests).
+func (e *Engine) Drain(ctx context.Context) []Result {
+	var out []Result
+	for round := 0; round < 50; round++ {
+		items := e.q.all()
+		if len(items) == 0 {
+			break
+		}
+		for _, it := range items {
+			out = append(out, Result{it.device, it.rel, e.ProcessPath(ctx, it.device, it.rel)})
+		}
 	}
+	return out
 }
 
 // stable re-stats the file: returns (size, mtime, tmpSiblingPresent, exists).
@@ -282,6 +425,9 @@ func (e *Engine) RescanDevice(device string, force bool) (int, error) {
 		return 0, fmt.Errorf("unknown device %q", device)
 	}
 	root := e.DeviceRoot(d)
+	if _, err := os.Stat(root); os.IsNotExist(err) {
+		return 0, nil // Syncthing has not created the folder yet
+	}
 	n := 0
 	err := filepath.WalkDir(root, func(p string, de os.DirEntry, err error) error {
 		if err != nil {
