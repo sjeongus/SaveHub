@@ -279,7 +279,8 @@ function ProfileCard({
 }
 
 function newProfile(l: LayoutDef, existing: Profile[]): Profile {
-  const base = l.id === "pokedaisy" && existing.some((p) => p.base === "") ? "pokedaisy" : "";
+  // One app may use the device root; every other app gets its own folder so their saves never mix.
+  const base = existing.some((p) => p.base === "") ? l.id : "";
   if (l.id === "pokedaisy") return { layout: l.id, base, cores: [{ dir: "", core: "pokedaisy", systems: ["gba", "gb", "gbc"], ext: ".sav", companions: "", states_with_saves: false }] };
   if (l.flat) return { layout: l.id, base: "", cores: [{ dir: "", core: "retroarch", systems: ["gba"], ext: ".srm", companions: "", states_with_saves: false }] };
   return { layout: l.id, base: "", cores: [] };

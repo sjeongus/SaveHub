@@ -10,6 +10,9 @@ import { GamePage } from "@/pages/game";
 import { ConflictsPage } from "@/pages/conflicts";
 import { ActivityPage } from "@/pages/activity";
 import { SetupPage } from "@/pages/setup";
+import { WelcomePage } from "@/pages/welcome";
+import { AddDevicePage } from "@/pages/add-device";
+import { DeviceSetupPage } from "@/pages/device-setup";
 
 const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 4000, refetchOnWindowFocus: true } } });
 
@@ -21,6 +24,9 @@ export default function App() {
           <Routes>
             <Route element={<Layout />}>
               <Route index element={<DevicesPage />} />
+              <Route path="welcome" element={<WelcomePage />} />
+              <Route path="devices/new" element={<AddDevicePage />} />
+              <Route path="devices/:id/setup" element={<DeviceSetupPage />} />
               <Route path="devices/:id" element={<DevicePage />} />
               <Route path="devices/:id/systems/:sys" element={<SystemPage />} />
               <Route path="games/:gid" element={<GamePage />} />

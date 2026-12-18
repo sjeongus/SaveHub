@@ -30,6 +30,7 @@ services:
       - DEBOUNCE_SECONDS=${DEBOUNCE_SECONDS:-15}
       - DRY_RUN=${DRY_RUN:-false}
       - AUTO_CREATE_GAMES=${AUTO_CREATE_GAMES:-false}
+      - SYNCTHING_DEVICES_PATH=${SYNCTHING_DEVICES_PATH:-}
     volumes:
       - ./config:/config
       - ./data:/data

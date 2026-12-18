@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { AnimatePresence, motion } from "motion/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ChevronRight, ArrowRightLeft, FolderSync, Gamepad2, Loader2, RefreshCw, Save, Layers3, Users, ShieldAlert, Clock3, Smartphone, Copy, Check, KeyRound, ChevronDown, Unlink, Folder, Trash2 } from "lucide-react";
+import { ChevronRight, ArrowRightLeft, FolderSync, Gamepad2, Loader2, RefreshCw, Save, Layers3, Users, ShieldAlert, Clock3, Smartphone, Copy, Check, KeyRound, ChevronDown, Unlink, Folder, Trash2, Wand2 } from "lucide-react";
 import { api, type CleanupItem, type CompanionCode, type DeviceDetail, type SystemCard } from "@/lib/api";
 import { itemEnter } from "@/lib/motion";
 import { cn, timeAgo } from "@/lib/utils";
@@ -16,6 +16,7 @@ import { Switch } from "@/components/ui/switch";
 import { Segmented } from "@/components/ui/segmented";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AppsEditor } from "@/pages/apps";
+import { SyncMap } from "@/components/sync-map";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Progress } from "@/components/ui/progress";
@@ -217,7 +218,7 @@ function formatCountdown(expiresAt: number, nowSec: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-function CompanionDialog({ deviceId, deviceName, open, onOpenChange }: { deviceId: string; deviceName: string; open: boolean; onOpenChange: (v: boolean) => void }) {
+export function CompanionDialog({ deviceId, deviceName, open, onOpenChange }: { deviceId: string; deviceName: string; open: boolean; onOpenChange: (v: boolean) => void }) {
   const qc = useQueryClient();
   const [issued, setIssued] = useState<CompanionCode | null>(null);
   const [showRePairCode, setShowRePairCode] = useState(false);
@@ -574,6 +575,7 @@ export function DevicePage() {
   const [splitOpen, setSplitOpen] = useState(false);
   const [companionOpen, setCompanionOpen] = useState(false);
   const [cleanupOpen, setCleanupOpen] = useState(false);
+  const navigate = useNavigate();
   const { data, isLoading } = useQuery({ queryKey: ["device", id], queryFn: () => api.device(id), refetchInterval: 15000 });
   const rescan = useMutation({
     mutationFn: () => api.rescan(id),
@@ -654,6 +656,9 @@ export function DevicePage() {
                 <ArrowRightLeft /> Move a device out
               </Button>
             )}
+            <Button variant="outline" onClick={() => navigate(`/devices/${encodeURIComponent(d.id)}/setup`)}>
+              <Wand2 /> Setup guide
+            </Button>
             <Tooltip content="Remove saves of games this device no longer syncs (kept in history)">
               <Button variant="outline" onClick={() => setCleanupOpen(true)}>
                 <Trash2 /> Clean up
@@ -679,6 +684,9 @@ export function DevicePage() {
           <TabsTrigger value="apps">
             <FolderSync /> Apps & folders
           </TabsTrigger>
+          <TabsTrigger value="syncs">
+            <ArrowRightLeft /> What syncs
+          </TabsTrigger>
         </TabsList>
         <TabsContent value="systems">
           {supported.length === 0 ? (
@@ -695,6 +703,11 @@ export function DevicePage() {
         </TabsContent>
         <TabsContent value="apps">
           <AppsEditor device={d.id} />
+        </TabsContent>
+        <TabsContent value="syncs">
+          <div className="max-w-3xl">
+            <SyncMap device={d.id} />
+          </div>
         </TabsContent>
       </Tabs>
       <SplitDialog d={data} open={splitOpen} onOpenChange={setSplitOpen} />

@@ -195,6 +195,7 @@ func serve(log *slog.Logger) error {
 	if cfg.DryRun {
 		log.Warn("DRY_RUN enabled: no files or database rows will be written. Each file is judged against the current state in isolation; for an exact end-to-end preview (promotions, pushes, resulting conflicts) run `savehub simulate`")
 	}
+	migrate.SetHubPathOverride(cfg.SyncthingDevicesPath)
 	go eng.Run(ctx)
 	if err := eng.Watch(ctx); err != nil {
 		return fmt.Errorf("watcher: %w", err)

@@ -34,15 +34,33 @@ func EnsureProfileFolders(ctx context.Context, store *db.Store, st *syncthing.Cl
 		return nil, nil
 	}
 
-	var uncovers []profiles.Profile
+	// One Syncthing folder per app directory (its saves folder and its states
+	// folder), so a device only ever shares exactly what SaveHub needs.
+	type want struct {
+		sub, label string
+	}
+	var wants []want
+	seenSub := map[string]bool{}
+	for _, f := range d.Folders {
+		seenSub[strings.Trim(f.SubPath, "/")] = true
+	}
 	for _, p := range ps {
-		sub := strings.Trim(p.Base, "/")
-		if sub == "" || coveredByFolders(d.Folders, p) {
+		if coveredByFolders(d.Folders, p) {
 			continue
 		}
-		uncovers = append(uncovers, p)
+		layoutName := p.Layout
+		if l, ok := profiles.LayoutByID(p.Layout); ok && l.Name != "" {
+			layoutName = l.Name
+		}
+		for _, dir := range ProfileDirs(p) {
+			if seenSub[dir.Sub] || coveredPath(d.Folders, dir.Sub) {
+				continue
+			}
+			seenSub[dir.Sub] = true
+			wants = append(wants, want{dir.Sub, layoutName + " " + dir.Kind})
+		}
 	}
-	if len(uncovers) == 0 {
+	if len(wants) == 0 {
 		return nil, nil
 	}
 
@@ -53,59 +71,35 @@ func EnsureProfileFolders(ctx context.Context, store *db.Store, st *syncthing.Cl
 	if peerID == "" || (!prefixFound && !strings.HasPrefix(d.RootPath, "/")) {
 		return nil, nil
 	}
-
 	if d.Folders == nil {
 		d.Folders = []db.DeviceFolder{}
 	}
-	seenSub := map[string]bool{}
-	for _, f := range d.Folders {
-		seenSub[strings.Trim(f.SubPath, "/")] = true
+	devLabel := d.DisplayName
+	if devLabel == "" {
+		devLabel = d.ID
 	}
-
 	var created []string
 	changed := false
-	for _, p := range uncovers {
-		sub := strings.Trim(p.Base, "/")
-		if sub == "" || seenSub[sub] {
-			continue
-		}
-		rel := sub
+	for _, w := range wants {
+		rel := w.sub
 		if r := strings.Trim(d.RootPath, "/"); r != "" {
-			rel = path.Join(r, sub)
+			rel = path.Join(r, w.sub)
 		} else if strings.HasPrefix(d.RootPath, "/") {
-			rel = path.Join(strings.TrimRight(d.RootPath, "/"), sub)
+			rel = path.Join(strings.TrimRight(d.RootPath, "/"), w.sub)
 		}
 		hubPath := rel
 		if prefix != "" {
 			hubPath = strings.TrimRight(prefix, "/") + "/" + rel
 		}
-
-		fid := folderID(d.ID, sub, p.Layout)
-		layoutName := p.Layout
-		if l, ok := profiles.LayoutByID(p.Layout); ok && l.Name != "" {
-			layoutName = l.Name
-		}
-		devLabel := d.DisplayName
-		if devLabel == "" {
-			devLabel = d.ID
-		}
-		label := fmt.Sprintf("SaveHub %s %s", devLabel, layoutName)
-
+		fid := folderID(d.ID, w.sub, w.sub)
 		_ = os.MkdirAll(filepath.Join(devicesDir, filepath.FromSlash(rel)), 0o775)
 		if _, err := st.FolderConfig(ctx, fid); err != nil {
-			if err := st.AddFolder(ctx, syncthing.NewFolder{
-				ID:        fid,
-				Label:     label,
-				Path:      hubPath,
-				DeviceIDs: []string{peerID},
-			}); err != nil {
+			if err := st.AddFolder(ctx, syncthing.NewFolder{ID: fid, Label: fmt.Sprintf("SaveHub %s %s", devLabel, w.label), Path: hubPath, DeviceIDs: []string{peerID}}); err != nil {
 				return created, fmt.Errorf("create folder %s: %w", fid, err)
 			}
 			created = append(created, fid)
 		}
-
-		d.Folders = append(d.Folders, db.DeviceFolder{FolderID: fid, SubPath: sub})
-		seenSub[sub] = true
+		d.Folders = append(d.Folders, db.DeviceFolder{FolderID: fid, SubPath: w.sub})
 		changed = true
 	}
 
@@ -115,6 +109,40 @@ func EnsureProfileFolders(ctx context.Context, store *db.Store, st *syncthing.Cl
 		}
 	}
 	return created, nil
+}
+
+// ProfileDir is one directory an app profile reads and writes.
+type ProfileDir struct {
+	Sub  string `json:"sub"`  // relative to the device root
+	Kind string `json:"kind"` // "saves" | "states" | "files"
+}
+
+// ProfileDirs lists an app profile's save and state directories.
+func ProfileDirs(p profiles.Profile) []ProfileDir {
+	base := strings.Trim(p.Base, "/")
+	l, ok := profiles.LayoutByID(p.Layout)
+	if !ok {
+		if base == "" {
+			return nil
+		}
+		return []ProfileDir{{base, "files"}}
+	}
+	var out []ProfileDir
+	seen := map[string]bool{}
+	for i, s := range []string{l.Saves, l.States} {
+		s = strings.Trim(s, "/")
+		dir := path.Join(base, s)
+		if dir == "" || dir == "." || seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		kind := "saves"
+		if i == 1 {
+			kind = "states"
+		}
+		out = append(out, ProfileDir{dir, kind})
+	}
+	return out
 }
 
 func coveredByFolders(folders []db.DeviceFolder, p profiles.Profile) bool {
@@ -206,6 +234,14 @@ func discoverPeerAndPrefix(ctx context.Context, q db.DBTX, st *syncthing.Client,
 			}
 		}
 	}
+	if peerID == "" && !d.IsShared() && len(d.Members) == 1 {
+		peerID = d.Members[0]
+	}
+	if !prefixFound {
+		if hp := DetectHubPath(ctx, q, st, devicesDir); hp.Found {
+			prefix, prefixFound = hp.Prefix, true
+		}
+	}
 	if peerID == "" {
 		var sid sql.NullString
 		if q.QueryRowContext(ctx, `SELECT syncthing_id FROM companions WHERE device_id=?`, d.ID).Scan(&sid) == nil && sid.String != "" {
@@ -215,19 +251,23 @@ func discoverPeerAndPrefix(ctx context.Context, q db.DBTX, st *syncthing.Client,
 	return peerID, prefix, prefixFound, nil
 }
 
-// UncoveredBases lists app locations (profile bases) that no registered
-// Syncthing folder of the device covers: applying them makes SaveHub create
-// a new Syncthing folder for each (see EnsureProfileFolders).
+// UncoveredBases lists app directories that no registered Syncthing folder of
+// the device covers: applying them makes SaveHub create a new Syncthing
+// folder for each (see EnsureProfileFolders).
 func UncoveredBases(folders []db.DeviceFolder, ps []profiles.Profile) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, p := range ps {
-		base := strings.Trim(p.Base, "/")
-		if base == "" || seen[base] || coveredByFolders(folders, p) {
+		if coveredByFolders(folders, p) {
 			continue
 		}
-		seen[base] = true
-		out = append(out, base)
+		for _, dir := range ProfileDirs(p) {
+			if seen[dir.Sub] || coveredPath(folders, dir.Sub) {
+				continue
+			}
+			seen[dir.Sub] = true
+			out = append(out, dir.Sub)
+		}
 	}
 	return out
 }

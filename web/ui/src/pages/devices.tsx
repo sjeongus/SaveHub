@@ -1,4 +1,5 @@
-import { Link } from "react-router";
+import { useEffect } from "react";
+import { Link, useNavigate } from "react-router";
 import { motion } from "motion/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -152,7 +153,7 @@ function PeerTile({ p, index }: { p: Peer; index: number }) {
         </div>
         <div className="mt-4 flex gap-2">
           <Button asChild variant="outline" size="sm" className="flex-1">
-            <Link to="/setup">
+            <Link to={`/devices/new?peer=${encodeURIComponent(p.id)}&name=${encodeURIComponent(p.name || "")}`}>
               <Plus /> Bring under SaveHub
             </Link>
           </Button>
@@ -169,10 +170,24 @@ function PeerTile({ p, index }: { p: Peer; index: number }) {
 
 export function DevicesPage() {
   const { data, isLoading } = useQuery({ queryKey: ["overview"], queryFn: api.overview, refetchInterval: 10000 });
+  const nav = useNavigate();
+  useEffect(() => {
+    if (data && data.devices.length === 0) nav("/welcome", { replace: true });
+  }, [data, nav]);
   const loose = data?.peers.filter((p) => !p.adopted && !p.ignored) ?? [];
   return (
     <>
-      <PageHeader title="Devices" subtitle="Every device syncing saves through this hub. Pick one to choose which systems and games it keeps." />
+      <PageHeader
+        title="Devices"
+        subtitle="Every device syncing saves through this hub. Pick one to choose which systems and games it keeps."
+        actions={
+          <Button asChild>
+            <Link to="/devices/new">
+              <Plus /> Add a device
+            </Link>
+          </Button>
+        }
+      />
       <div className="mb-8 grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat icon={<MonitorIcon />} label="Devices" value={data?.devices.length ?? "–"} />
         <Stat icon={<Gamepad2 className="size-4" />} label="Games tracked" value={data?.stats.games ?? "–"} />

@@ -116,7 +116,7 @@ func TestEnsureProfileFolders(t *testing.T) {
 		t.Fatalf("expected 0 folders for retroarch at root, got created=%v addCalls=%d", created, addCalls)
 	}
 
-	// 2. Adding Pokedaisy at base="pokedaisy" auto-creates savehub-ayn-thor-pokedaisy.
+	// 2. Adding Pokedaisy at base="pokedaisy" creates one folder for its saves and one for its states.
 	daisy := profiles.Profile{
 		Layout: "pokedaisy",
 		Base:   "pokedaisy",
@@ -126,18 +126,18 @@ func TestEnsureProfileFolders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantID := "savehub-ayn-thor-pokedaisy"
-	if len(created) != 1 || created[0] != wantID || addCalls != 1 {
+	wantID := "savehub-ayn-thor-pokedaisy-saves"
+	if len(created) != 2 || created[0] != wantID || addCalls != 2 {
 		t.Fatalf("expected [%s] created once, got created=%v addCalls=%d", wantID, created, addCalls)
 	}
 
 	mu.Lock()
 	createdCfg := folders[wantID]
 	mu.Unlock()
-	if createdCfg["path"] != "~/savehub/ayn_thor/pokedaisy" {
+	if createdCfg["path"] != "~/savehub/ayn_thor/pokedaisy/saves" {
 		t.Fatalf("unexpected hub folder path: %v", createdCfg["path"])
 	}
-	if _, err := os.Stat(filepath.Join(devicesDir, "savehub", "ayn_thor", "pokedaisy")); err != nil {
+	if _, err := os.Stat(filepath.Join(devicesDir, "savehub", "ayn_thor", "pokedaisy", "saves")); err != nil {
 		t.Fatalf("expected local devices directory created: %v", err)
 	}
 
@@ -147,7 +147,7 @@ func TestEnsureProfileFolders(t *testing.T) {
 	}
 	foundReg := false
 	for _, f := range d.Folders {
-		if f.FolderID == wantID && f.SubPath == "pokedaisy" {
+		if f.FolderID == wantID && f.SubPath == "pokedaisy/saves" {
 			foundReg = true
 		}
 	}
@@ -160,7 +160,7 @@ func TestEnsureProfileFolders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(created2) != 0 || addCalls != 1 {
+	if len(created2) != 0 || addCalls != 2 {
 		t.Fatalf("expected idempotent re-run, got created=%v addCalls=%d", created2, addCalls)
 	}
 }

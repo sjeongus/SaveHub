@@ -13,7 +13,7 @@ const nav = [
   { to: "/", label: "Devices", icon: MonitorSmartphone, end: true },
   { to: "/conflicts", label: "Conflicts", icon: AlertTriangle },
   { to: "/activity", label: "Activity", icon: Activity },
-  { to: "/setup", label: "Setup", icon: Settings2 },
+  { to: "/welcome", label: "Setup", icon: Settings2 },
 ];
 
 function HealthDot({ ok, label, detail }: { ok: boolean; label: string; detail: string }) {

@@ -51,6 +51,41 @@ export type CompanionCode = { code: string; expires_at: number };
 
 export type CleanupItem = { path: string; game_id: string; game_title: string; system_id: string; save_type: string; size: number; mtime: number; in_history: boolean };
 
+export type HubPath = { prefix: string; found: boolean; source: string; root_base: string };
+export type OnboardDevice = { id: string; name: string; kind: string; os: string; icon: string; peer_id?: string; connected: boolean; folders: number; apps: number; companion: boolean; direct: boolean };
+export type OnboardMember = { id: string; name: string; connected: boolean; move?: string; new_device?: string };
+export type OnboardPeer = { id: string; name: string; connected: boolean; address?: string; pending: boolean; time?: number };
+export type Onboarding = {
+  dry_run: boolean;
+  syncthing: { ok: boolean; error?: string; hub_id?: string; hub_name?: string };
+  hub_path?: HubPath;
+  devices: OnboardDevice[];
+  shared: { id: string; name: string; members: OnboardMember[] }[];
+  peers: OnboardPeer[];
+};
+export type ConnFolder = { id: string; label: string; sub_path: string; kind?: string; app?: string; state: "accepted" | "waiting" | "offline" | "missing"; completion: number };
+export type Connection = {
+  peer_id: string;
+  peer_name?: string;
+  hub_id?: string;
+  hub_name?: string;
+  connected?: boolean;
+  address?: string;
+  gui_url?: string;
+  companion: CompanionStatus;
+  folders: ConnFolder[];
+  offers: { id: string; label: string; offered_by: string }[];
+};
+export type CompatApp = { device?: string; app: string; ext?: string };
+export type CompatSystem = {
+  id: string;
+  name: string;
+  saves_here: CompatApp[];
+  saves_elsewhere: CompatApp[];
+  notes: string[];
+  states: { app: string; shared_with: string[]; not_with: CompatApp[] }[];
+};
+
 export type Peer = { id: string; name: string; connected: boolean; adopted: boolean; ignored: boolean };
 export type IgnoredPeer = { id: string; name: string; ignored_at: number };
 
@@ -214,6 +249,7 @@ export const api = {
     delete_files?: boolean;
     clear_games?: boolean;
   }) => call("PUT", "/api/subscriptions", { ...body, stage: true }), // staged until "Apply changes"
+  subscribeNow: (body: { device_id: string; system_id: string; sync_battery: boolean; sync_states: boolean; mode: string }) => call("PUT", "/api/subscriptions", body),
   pending: () => call<PendingChange[]>("GET", "/api/pending"),
   applyPending: () => call<{ applied: number }>("POST", "/api/pending/apply"),
   discardPending: (id?: number) => call("DELETE", id ? `/api/pending/${id}` : "/api/pending"),
@@ -232,6 +268,15 @@ export const api = {
   cleanupPreview: (id: string) => call<{ files: CleanupItem[]; dry_run: boolean }>("GET", `/api/devices/${encodeURIComponent(id)}/cleanup`),
   cleanupApply: (id: string, paths: string[]) =>
     call<{ removed: string[]; kept: Record<string, string> }>("POST", `/api/devices/${encodeURIComponent(id)}/cleanup`, { paths }),
+  onboarding: () => call<Onboarding>("GET", "/api/onboarding"),
+  addDevice: (body: { name: string; os?: string; icon?: string; syncthing_id?: string }) => call<{ id: string; display_name: string }>("POST", "/api/onboarding/devices", body),
+  dismissPeer: (id: string) => call("DELETE", `/api/peers/${encodeURIComponent(id)}/pending`),
+  connection: (id: string) => call<Connection>("GET", `/api/devices/${encodeURIComponent(id)}/connection`),
+  acceptFolder: (id: string, body: { folder_id: string; label: string; sub_path?: string }) => call("POST", `/api/devices/${encodeURIComponent(id)}/folders/accept`, body),
+  linkPeer: (id: string, syncthing_id: string) => call("POST", `/api/devices/${encodeURIComponent(id)}/link`, { syncthing_id }),
+  compat: (id: string) => call<{ systems: CompatSystem[] }>("GET", `/api/devices/${encodeURIComponent(id)}/compat`),
+  recommendApps: (id: string, layouts: string[]) =>
+    call<{ profiles: Profile[]; detected: boolean }>("GET", `/api/devices/${encodeURIComponent(id)}/recommended-apps?layouts=${encodeURIComponent(layouts.join(","))}`),
   rescan: (device_id?: string) => call<{ queued: number | string }>("POST", "/api/rescan", { device_id, force: true }),
   companionCode: (id: string) => call<CompanionCode>("POST", `/api/devices/${encodeURIComponent(id)}/companion/code`),
   companionStatus: (id: string) => call<CompanionStatus>("GET", `/api/devices/${encodeURIComponent(id)}/companion`),

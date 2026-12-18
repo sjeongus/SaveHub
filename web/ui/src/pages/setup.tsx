@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router";
 import { AnimatePresence, motion } from "motion/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -30,7 +31,7 @@ function Step({ n, title, done, active, children }: { n: number; title: string; 
   );
 }
 
-function AdoptPreview({ r }: { r: AdoptReport }) {
+export function AdoptPreview({ r }: { r: AdoptReport }) {
   return (
     <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="space-y-3">
       <div className="overflow-hidden rounded-xl border">
@@ -249,7 +250,7 @@ export function SetupPage() {
   const adoptable = adoptPreview?.folders.filter((f) => f.status === "adopt").length ?? 0;
   return (
     <>
-      <PageHeader title="Setup" subtitle="Bring your existing Syncthing saves under SaveHub, then fine-tune." />
+      <PageHeader title="Advanced setup" subtitle="Manual tools. For a guided setup, use the setup guide." actions={<Button asChild variant="outline"><Link to="/welcome">Open setup guide</Link></Button>} />
       <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
         <Card>
           <CardHeader>

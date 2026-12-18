@@ -11,17 +11,19 @@ import (
 
 // Config holds every runtime setting. All values come from the environment.
 type Config struct {
-	Port            int
-	DBPath          string
-	DataDir         string
-	DevicesDir      string
-	CoversDir       string
-	SyncthingURL    string
-	SyncthingAPIKey string
-	Debounce        time.Duration
-	DryRun          bool
-	AutoCreateGames bool
-	RescanInterval  time.Duration
+	Port       int
+	DBPath     string
+	DataDir    string
+	DevicesDir string
+	// SyncthingDevicesPath is DEVICES_DIR as the hub Syncthing sees it ("" = detect).
+	SyncthingDevicesPath string
+	CoversDir            string
+	SyncthingURL         string
+	SyncthingAPIKey      string
+	Debounce             time.Duration
+	DryRun               bool
+	AutoCreateGames      bool
+	RescanInterval       time.Duration
 }
 
 // HistoryDir is the immutable content-addressed snapshot store.
@@ -34,17 +36,18 @@ func (c Config) VaultDir() string { return c.DataDir + "/vault" }
 // SYNCTHING_API_KEY (needed by `serve`, not by offline CLI commands).
 func Load(requireSyncthing bool) (Config, error) {
 	c := Config{
-		Port:            envInt("PORT", 8080),
-		DBPath:          env("DB_PATH", "/config/savehub.db"),
-		DataDir:         strings.TrimRight(env("DATA_DIR", "/data"), "/\\"),
-		DevicesDir:      strings.TrimRight(env("DEVICES_DIR", "/devices"), "/\\"),
-		CoversDir:       strings.TrimRight(env("COVERS_DIR", "/config/covers"), "/\\"),
-		SyncthingURL:    strings.TrimRight(os.Getenv("SYNCTHING_URL"), "/"),
-		SyncthingAPIKey: os.Getenv("SYNCTHING_API_KEY"),
-		Debounce:        time.Duration(envInt("DEBOUNCE_SECONDS", 15)) * time.Second,
-		DryRun:          envBool("DRY_RUN", false),
-		AutoCreateGames: envBool("AUTO_CREATE_GAMES", false),
-		RescanInterval:  time.Duration(envInt("RESCAN_INTERVAL_MINUTES", 10)) * time.Minute,
+		Port:                 envInt("PORT", 8080),
+		DBPath:               env("DB_PATH", "/config/savehub.db"),
+		DataDir:              strings.TrimRight(env("DATA_DIR", "/data"), "/\\"),
+		DevicesDir:           strings.TrimRight(env("DEVICES_DIR", "/devices"), "/\\"),
+		SyncthingDevicesPath: strings.TrimRight(os.Getenv("SYNCTHING_DEVICES_PATH"), "/"),
+		CoversDir:            strings.TrimRight(env("COVERS_DIR", "/config/covers"), "/\\"),
+		SyncthingURL:         strings.TrimRight(os.Getenv("SYNCTHING_URL"), "/"),
+		SyncthingAPIKey:      os.Getenv("SYNCTHING_API_KEY"),
+		Debounce:             time.Duration(envInt("DEBOUNCE_SECONDS", 15)) * time.Second,
+		DryRun:               envBool("DRY_RUN", false),
+		AutoCreateGames:      envBool("AUTO_CREATE_GAMES", false),
+		RescanInterval:       time.Duration(envInt("RESCAN_INTERVAL_MINUTES", 10)) * time.Minute,
 	}
 	if requireSyncthing {
 		if c.SyncthingURL == "" {
