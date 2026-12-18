@@ -93,6 +93,63 @@ func (s *Server) effectiveSubs(ctx context.Context, device string) ([]db.Subscri
 	return subs, staged, nil
 }
 
+// effectiveAdapters returns a device's adapters with staged app profiles
+// applied, so the UI previews newly added apps before "Apply changes" runs.
+func (s *Server) effectiveAdapters(ctx context.Context, device string) ([]db.Adapter, bool, error) {
+	q := s.e.Store().DB
+	ads, err := db.AdaptersForDevice(ctx, q, device)
+	if err != nil {
+		return nil, false, err
+	}
+	pend, err := db.ListPending(ctx, q, device)
+	if err != nil {
+		return ads, false, err
+	}
+	var stagedRaw string
+	for _, p := range pend {
+		if p.Kind == "apps" {
+			stagedRaw = p.Payload
+		}
+	}
+	if stagedRaw == "" {
+		return ads, false, nil
+	}
+	var stagedProfiles []profiles.Profile
+	if err := json.Unmarshal([]byte(stagedRaw), &stagedProfiles); err != nil {
+		return ads, false, err
+	}
+	gen, err := profiles.Adapters(device, stagedProfiles)
+	if err != nil {
+		return ads, false, err
+	}
+	manualIDs := map[int64]bool{}
+	if rows, qerr := q.QueryContext(ctx, `SELECT id FROM device_adapters WHERE device_id=? AND profile_id IS NULL`, device); qerr == nil {
+		for rows.Next() {
+			var id int64
+			if rows.Scan(&id) == nil {
+				manualIDs[id] = true
+			}
+		}
+		rows.Close()
+	}
+	seen := make(map[string]bool, len(gen))
+	out := make([]db.Adapter, 0, len(ads)+len(gen))
+	for _, a := range gen {
+		seen[a.SystemID+"|"+a.CoreName] = true
+		out = append(out, a)
+	}
+	for _, a := range ads {
+		if !manualIDs[a.ID] {
+			continue
+		}
+		if seen[a.SystemID+"|"+a.CoreName] {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out, true, nil
+}
+
 type pendingView struct {
 	db.PendingChange
 	DeviceName  string `json:"device_name"`

@@ -3,7 +3,7 @@ import { motion } from "motion/react";
 import { useQuery } from "@tanstack/react-query";
 import { Inbox } from "lucide-react";
 import { api } from "@/lib/api";
-import { stagger } from "@/lib/motion";
+import { itemEnter } from "@/lib/motion";
 import { fmtSize, timeAgo, fullTime } from "@/lib/utils";
 import { EmptyState, PageHeader } from "@/components/layout";
 import { SystemTile } from "@/components/icons/systems";
@@ -21,9 +21,9 @@ export function ActivityPage() {
           Saves show up here as devices sync them.
         </EmptyState>
       ) : (
-        <motion.ul variants={stagger.container} initial="hidden" animate="show" className="space-y-2">
-          {data.map((a) => (
-            <motion.li key={a.revision.sha256 + a.revision.game_id + a.revision.core_name + a.revision.slot} variants={stagger.item}>
+        <ul className="space-y-2">
+          {data.map((a, i) => (
+            <motion.li key={a.revision.sha256 + a.revision.game_id + a.revision.core_name + a.revision.slot} {...itemEnter(i)}>
               <Link to={`/games/${encodeURIComponent(a.revision.game_id)}`} className="flex items-center gap-4 rounded-xl border bg-card/60 p-3 transition hover:border-primary/40">
                 <SystemTile id={a.system_id} size={40} />
                 {a.revision.thumb_url && <img src={a.revision.thumb_url} className="h-10 rounded-md [image-rendering:pixelated]" alt="" />}
@@ -39,7 +39,7 @@ export function ActivityPage() {
               </Link>
             </motion.li>
           ))}
-        </motion.ul>
+        </ul>
       )}
     </>
   );

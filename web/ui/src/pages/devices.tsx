@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Check, Clock, Gamepad2, Pencil, Plus, Radio, Smartphone, Users, AlertTriangle, Layers } from "lucide-react";
 import { api, type DeviceCard, type Peer } from "@/lib/api";
-import { stagger } from "@/lib/motion";
+import { itemEnter } from "@/lib/motion";
 import { timeAgo, cn } from "@/lib/utils";
 import { PageHeader, EmptyState } from "@/components/layout";
 import { DeviceIcon, deviceIcons, deviceIconLabels } from "@/components/icons/devices";
@@ -60,11 +60,11 @@ function IconPicker({ device }: { device: DeviceCard }) {
   );
 }
 
-function DeviceTile({ d }: { d: DeviceCard }) {
+function DeviceTile({ d, index }: { d: DeviceCard; index: number }) {
   const status = d.disabled ? "disabled" : d.deferred ? "waiting" : d.connected === false ? "offline" : "ok";
   const statusLabel = { disabled: "Folder overlaps another device", waiting: "Waiting for Syncthing", offline: "Offline", ok: d.kind === "shared" ? "Shared folder" : "In sync" }[status];
   return (
-    <motion.div variants={stagger.item} whileHover={{ y: -4 }} transition={{ type: "spring", stiffness: 400, damping: 28 }}>
+    <motion.div {...itemEnter(index)} whileHover={{ y: -4, transition: { type: "spring", stiffness: 400, damping: 28 } }}>
       <Link to={`/devices/${encodeURIComponent(d.id)}`} className="group relative block h-full rounded-2xl border bg-card/70 p-5 shadow-sm backdrop-blur transition hover:border-primary/40 hover:shadow-xl hover:shadow-primary/5">
         <IconPicker device={d} />
         <div className="flex items-start gap-4">
@@ -128,9 +128,9 @@ function DeviceTile({ d }: { d: DeviceCard }) {
   );
 }
 
-function PeerTile({ p }: { p: Peer }) {
+function PeerTile({ p, index }: { p: Peer; index: number }) {
   return (
-    <motion.div variants={stagger.item}>
+    <motion.div {...itemEnter(index)}>
       <div className="flex h-full flex-col justify-between rounded-2xl border border-dashed bg-card/30 p-5">
         <div className="flex items-center gap-3">
           <div className="grid size-12 place-items-center rounded-xl bg-muted text-muted-foreground">
@@ -174,16 +174,16 @@ export function DevicesPage() {
           Go to <Link to="/setup" className="text-primary underline-offset-4 hover:underline">Setup</Link> and adopt the save folders you already sync with Syncthing. Nothing on your devices changes.
         </EmptyState>
       ) : (
-        <motion.div variants={stagger.container} initial="hidden" animate="show" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {data?.devices.map((d) => <DeviceTile key={d.id} d={d} />)}
-        </motion.div>
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {data?.devices.map((d, i) => <DeviceTile key={d.id} d={d} index={i} />)}
+        </div>
       )}
       {loose.length > 0 && (
         <>
           <h2 className="mb-3 mt-10 text-sm font-medium text-muted-foreground">Also in Syncthing, not managed yet</h2>
-          <motion.div variants={stagger.container} initial="hidden" animate="show" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {loose.map((p) => <PeerTile key={p.id} p={p} />)}
-          </motion.div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {loose.map((p, i) => <PeerTile key={p.id} p={p} index={i} />)}
+          </div>
         </>
       )}
       <div className="mt-2 hidden">{<Badge />}</div>

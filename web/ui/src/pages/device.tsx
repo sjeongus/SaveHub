@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ChevronRight, ArrowRightLeft, FolderSync, Gamepad2, Loader2, RefreshCw, Save, Layers3, Users, ShieldAlert, Clock3, Smartphone, Copy, Check, KeyRound, ChevronDown, Unlink, Folder } from "lucide-react";
 import { api, type CompanionCode, type DeviceDetail, type SystemCard } from "@/lib/api";
-import { stagger } from "@/lib/motion";
+import { itemEnter } from "@/lib/motion";
 import { cn, timeAgo } from "@/lib/utils";
 import { Crumbs, PageHeader } from "@/components/layout";
 import { DeviceIcon } from "@/components/icons/devices";
@@ -21,7 +21,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { Progress } from "@/components/ui/progress";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
-function SystemCardView({ device, s }: { device: string; s: SystemCard }) {
+function SystemCardView({ device, s, index }: { device: string; s: SystemCard; index: number }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const m = useMutation({
@@ -57,7 +57,7 @@ function SystemCardView({ device, s }: { device: string; s: SystemCard }) {
   };
   const total = s.games;
   return (
-    <motion.div variants={stagger.item} whileHover={s.supported ? { y: -3 } : undefined} className="h-full">
+    <motion.div {...itemEnter(index)} whileHover={s.supported ? { y: -3 } : undefined} className="h-full">
       <div className={cn("group relative flex h-full flex-col rounded-2xl border bg-card/70 p-4 transition", s.supported ? "hover:border-primary/40 hover:shadow-lg" : "opacity-55")}>
         <Link to={s.supported ? `/devices/${encodeURIComponent(device)}/systems/${s.id}` : "#"} className="flex items-center gap-3">
           <SystemTile id={s.id} size={46} />
@@ -595,11 +595,11 @@ export function DevicePage() {
               No apps configured for this device yet. Open <b>Apps & folders</b> to choose what it runs.
             </div>
           ) : (
-            <motion.div variants={stagger.container} initial="hidden" animate="show" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {data.systems.map((s) => (
-                <SystemCardView key={s.id} device={d.id} s={s} />
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              {data.systems.map((s, i) => (
+                <SystemCardView key={s.id} device={d.id} s={s} index={i} />
               ))}
-            </motion.div>
+            </div>
           )}
         </TabsContent>
         <TabsContent value="apps">

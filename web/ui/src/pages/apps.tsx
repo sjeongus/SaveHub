@@ -263,6 +263,9 @@ export function AppsEditor({ device }: { device: string }) {
     onSuccess: async () => {
       toast("Apps staged. Press Apply changes to use them.");
       await qc.invalidateQueries({ queryKey: ["apps", device] });
+      qc.invalidateQueries({ queryKey: ["device", device] });
+      qc.invalidateQueries({ queryKey: ["system", device] });
+      qc.invalidateQueries({ queryKey: ["overview"] });
       qc.invalidateQueries({ queryKey: ["pending"] });
       setDraft(null);
     },

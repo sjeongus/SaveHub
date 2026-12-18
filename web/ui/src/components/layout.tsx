@@ -1,6 +1,6 @@
 import { Component, type ReactNode } from "react";
 import { NavLink, useLocation, useOutlet, Link } from "react-router";
-import { AnimatePresence, motion } from "motion/react";
+import { motion } from "motion/react";
 import { useQuery } from "@tanstack/react-query";
 import { Activity, AlertTriangle, Cpu, Settings2, MonitorSmartphone, ChevronRight } from "lucide-react";
 import { api } from "@/lib/api";
@@ -96,17 +96,14 @@ export function Layout() {
         </div>
       </header>
       <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
-        <AnimatePresence mode="popLayout" initial={false}>
-          <motion.div
-            key={location.pathname}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, transition: { duration: 0.08 } }}
-            transition={{ duration: 0.22, ease: "easeOut" }}
-          >
-            <PageBoundary resetKey={location.pathname}>{outlet}</PageBoundary>
-          </motion.div>
-        </AnimatePresence>
+        <motion.div
+          key={location.pathname}
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.18, ease: "easeOut" }}
+        >
+          <PageBoundary resetKey={location.pathname}>{outlet}</PageBoundary>
+        </motion.div>
       </main>
       <ApplyBar />
       <footer className="mx-auto flex max-w-7xl items-center gap-2 px-6 pb-8 text-xs text-muted-foreground">

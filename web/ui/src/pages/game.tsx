@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AlertTriangle, CheckCircle2, ChevronDown, Download, Hash, History, Image as ImageIcon, Layers3, Loader2, Paperclip, RotateCcw, Save, Tag } from "lucide-react";
 import { api, type Revision, type Slot } from "@/lib/api";
-import { stagger } from "@/lib/motion";
+import { itemEnter } from "@/lib/motion";
 import { cn, fmtSize, fullTime, short, timeAgo } from "@/lib/utils";
 import { Crumbs, PageHeader } from "@/components/layout";
 import { SystemTile } from "@/components/icons/systems";
@@ -82,12 +82,12 @@ function RevisionRow({ r, active, names, onRollback }: { r: Revision; active: bo
   );
 }
 
-function SlotCard({ s, names, onRollback }: { s: Slot; names: Record<string, string>; onRollback: (r: Revision) => void }) {
+function SlotCard({ s, names, index, onRollback }: { s: Slot; names: Record<string, string>; index: number; onRollback: (r: Revision) => void }) {
   const [expanded, setExpanded] = useState(false);
   const activeRev = s.revisions.find((r) => r.sha256 === s.active_sha256);
   const shown = expanded ? s.revisions : s.revisions.slice(0, 3);
   return (
-    <motion.div variants={stagger.item} className="rounded-2xl border bg-card/70 p-5">
+    <motion.div {...itemEnter(index)} className="rounded-2xl border bg-card/70 p-5">
       <div className="flex flex-wrap items-center gap-3">
         <div className="grid size-9 place-items-center rounded-lg bg-accent text-accent-foreground">{slotIcon(s)}</div>
         <div className="min-w-0 flex-1">
@@ -173,21 +173,21 @@ export function GamePage() {
       <h2 className="mb-3 flex items-center gap-2 text-sm font-medium text-muted-foreground">
         <Save className="size-4" /> Saves
       </h2>
-      <motion.div variants={stagger.container} initial="hidden" animate="show" className="mb-10 grid gap-4 lg:grid-cols-2">
+      <div className="mb-10 grid gap-4 lg:grid-cols-2">
         {battery.length === 0 && <div className="text-sm text-muted-foreground">No battery saves yet.</div>}
-        {battery.map((s) => (
-          <SlotCard key={s.key.core_name + s.key.slot} s={s} names={data.device_names} onRollback={(rev) => setPending({ slot: s, rev })} />
+        {battery.map((s, i) => (
+          <SlotCard key={s.key.core_name + s.key.slot} s={s} names={data.device_names} index={i} onRollback={(rev) => setPending({ slot: s, rev })} />
         ))}
-      </motion.div>
+      </div>
       <h2 className="mb-3 flex items-center gap-2 text-sm font-medium text-muted-foreground">
         <ImageIcon className="size-4" /> Save states <span className="font-normal">(only shared between identical emulator cores)</span>
       </h2>
-      <motion.div variants={stagger.container} initial="hidden" animate="show" className="grid gap-4 lg:grid-cols-2">
+      <div className="grid gap-4 lg:grid-cols-2">
         {states.length === 0 && <div className="text-sm text-muted-foreground">No save states yet.</div>}
-        {states.map((s) => (
-          <SlotCard key={s.key.core_name + s.key.slot} s={s} names={data.device_names} onRollback={(rev) => setPending({ slot: s, rev })} />
+        {states.map((s, i) => (
+          <SlotCard key={s.key.core_name + s.key.slot} s={s} names={data.device_names} index={i} onRollback={(rev) => setPending({ slot: s, rev })} />
         ))}
-      </motion.div>
+      </div>
       <Dialog open={!!pending} onOpenChange={(v) => !v && setPending(null)}>
         <DialogContent className="max-w-md">
           <DialogHeader>

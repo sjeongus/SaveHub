@@ -76,7 +76,6 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	ads, _ := db.ListAdapters(ctx, q)
 	sync, _ := db.SyncStates(ctx, q, "", "")
 	open, _ := db.ListConflicts(ctx, q, db.StatusOpen)
 	um, _ := db.ListUnmatched(ctx, q)
@@ -86,12 +85,15 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	peers, names := s.peers(ctx)
 	sysByDev := map[string]map[string]bool{}
 	appsByDev := map[string][]string{}
-	for _, a := range ads {
-		appsByDev[a.DeviceID] = appendUniq(appsByDev[a.DeviceID], appFamily(a.CoreName, a.BatteryTemplate))
-		if sysByDev[a.DeviceID] == nil {
-			sysByDev[a.DeviceID] = map[string]bool{}
+	for _, d := range devs {
+		ads, _, _ := s.effectiveAdapters(ctx, d.ID)
+		for _, a := range ads {
+			appsByDev[d.ID] = appendUniq(appsByDev[d.ID], appFamily(a.CoreName, a.BatteryTemplate))
+			if sysByDev[d.ID] == nil {
+				sysByDev[d.ID] = map[string]bool{}
+			}
+			sysByDev[d.ID][a.SystemID] = true
 		}
-		sysByDev[a.DeviceID][a.SystemID] = true
 	}
 	gamesByDev := map[string]map[string]bool{}
 	last := map[string]int64{}
@@ -246,7 +248,7 @@ func (s *Server) deviceDetail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
-	ads, _ := db.AdaptersForDevice(ctx, q, id)
+	ads, _, _ := s.effectiveAdapters(ctx, id)
 	subs, staged, _ := s.effectiveSubs(ctx, id)
 	games, _ := db.ListGames(ctx, q)
 	systems, _ := db.ListSystems(ctx, q)
@@ -450,7 +452,7 @@ func (s *Server) deviceSystemGames(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	ads, _ := db.AdaptersForDevice(ctx, q, id)
+	ads, _, _ := s.effectiveAdapters(ctx, id)
 	var apps []map[string]any
 	def := defaultCore(ads, sys)
 	for _, a := range ads {

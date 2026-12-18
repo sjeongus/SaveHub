@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AlertTriangle, Clock, History, Layers3, RotateCcw, Save, Smartphone } from "lucide-react";
 import { api, type GameRow } from "@/lib/api";
-import { stagger } from "@/lib/motion";
+import { itemEnter } from "@/lib/motion";
 import { cn, timeAgo } from "@/lib/utils";
 import { Crumbs, EmptyState, PageHeader } from "@/components/layout";
 import { SystemTile, SystemIcon, systemColors } from "@/components/icons/systems";
@@ -26,7 +26,7 @@ function Cover({ g }: { g: GameRow }) {
   );
 }
 
-function GameCard({ device, g, apps, mode, systemApp }: { device: string; g: GameRow; apps: { id: string; name: string; default: boolean }[]; mode: string; systemApp: string }) {
+function GameCard({ device, g, apps, mode, systemApp, index }: { device: string; g: GameRow; apps: { id: string; name: string; default: boolean }[]; mode: string; systemApp: string; index: number }) {
   const qc = useQueryClient();
   const m = useMutation({
     mutationFn: (b: { battery: boolean; states: boolean; prefer?: string; reset?: boolean }) =>
@@ -46,7 +46,7 @@ function GameCard({ device, g, apps, mode, systemApp }: { device: string; g: Gam
     onError: (e: Error) => toast.error(e.message),
   });
   return (
-    <motion.div variants={stagger.item} layout className="group relative rounded-2xl border bg-card/70 p-4 transition hover:border-primary/40 hover:shadow-lg">
+    <motion.div {...itemEnter(index)} layout className="group relative rounded-2xl border bg-card/70 p-4 transition hover:border-primary/40 hover:shadow-lg">
       {g.override && (
         <Tooltip content="Follow the system setting again">
           <button
@@ -210,8 +210,8 @@ export function SystemPage() {
           Games appear here as soon as a device saves one, or after <Link to="/setup" className="text-primary">detecting layouts</Link>.
         </EmptyState>
       ) : (
-        <motion.div variants={stagger.container} initial="hidden" animate="show" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {data?.games.map((g) => (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {data?.games.map((g, i) => (
             <GameCard
               key={g.id}
               device={id}
@@ -219,9 +219,10 @@ export function SystemPage() {
               apps={apps}
               mode={card?.mode || "off"}
               systemApp={apps.find((a) => a.id === card?.policy.prefer_core)?.name || card?.default_app || "default"}
+              index={i}
             />
           ))}
-        </motion.div>
+        </div>
       )}
       <div className="hidden">
         <Button />
