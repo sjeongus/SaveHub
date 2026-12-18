@@ -19,8 +19,11 @@ android {
         applicationId = "dev.savehub.companion"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        // Release builds pass -PsavehubVersion=1.2.3 (from the git tag).
+        val v = (project.findProperty("savehubVersion") as String?)?.removePrefix("v") ?: "0.1.0"
+        val parts = v.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 } + listOf(0, 0, 0)
+        versionCode = maxOf(1, parts[0] * 10000 + parts[1] * 100 + parts[2])
+        versionName = v
     }
 
     // Release signing comes from android/keystore.properties (not committed).
