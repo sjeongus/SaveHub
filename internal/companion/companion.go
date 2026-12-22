@@ -79,6 +79,7 @@ type PairRequest struct {
 	Code          string   `json:"code"`
 	SyncthingID   string   `json:"syncthing_device_id"`
 	Model         string   `json:"model"`
+	OS            string   `json:"os,omitempty"` // "linux" from slot; the Android app sends nothing
 	OSVersion     string   `json:"os_version"`
 	InstalledApps []string `json:"installed_packages"`
 	SyncMode      string   `json:"sync_mode,omitempty"`
@@ -112,7 +113,7 @@ func Pair(ctx context.Context, store *db.Store, st *syncthing.Client, req PairRe
 	}
 	if req.SyncthingID != "" && st != nil {
 		if expected := expectedPeers(ctx, store, st, d); len(expected) > 0 && !expected[req.SyncthingID] {
-			return PairResult{}, fmt.Errorf("this phone's Syncthing (%s) is not the device SaveHub syncs %q with", short(req.SyncthingID), d.DisplayName)
+			return PairResult{}, fmt.Errorf("this device's Syncthing (%s) is not the device SaveHub syncs %q with", short(req.SyncthingID), d.DisplayName)
 		}
 	}
 	buf := make([]byte, 32)
@@ -129,7 +130,11 @@ func Pair(ctx context.Context, store *db.Store, st *syncthing.Client, req PairRe
 			return err
 		}
 		if d.OS == "" {
-			if err := db.SetDeviceOS(ctx, tx, d.ID, "android"); err != nil {
+			os := "android"
+			if req.OS == "linux" {
+				os = req.OS
+			}
+			if err := db.SetDeviceOS(ctx, tx, d.ID, os); err != nil {
 				return err
 			}
 		}

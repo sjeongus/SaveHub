@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AppWindow, ArrowRight, Cpu, ExternalLink, FolderSync, Loader2, Network, PartyPopper, Smartphone, TriangleAlert, Users } from "lucide-react";
 import { api, type ConnFolder, type Profile } from "@/lib/api";
-import { appDir, appDirTip, addHubSteps, installSyncthing, osChoices, osName } from "@/lib/guides";
+import { appDir, appDirTip, addHubSteps, installSyncthing, mayRunSlot, osChoices, osName } from "@/lib/guides";
 import { cn } from "@/lib/utils";
 import { Crumbs, PageHeader } from "@/components/layout";
 import { DeviceIcon } from "@/components/icons/devices";
@@ -288,7 +288,7 @@ function ConnectStep({ id, name, os, onDone }: { id: string; name: string; os: s
           Connected with the SaveHub app{c.companion.model ? ` on ${c.companion.model}` : ""}.
           {c.companion.sync_mode === "direct" ? " It syncs directly, no Syncthing needed." : " It uses Syncthing on the device."}
         </LiveStatus>
-        {c.companion.sync_mode === "direct" && <div className="text-sm text-muted-foreground">In the app, link each folder it asks for. The app shows exactly which ones.</div>}
+        {c.companion.sync_mode === "direct" && !mayRunSlot(os) && <div className="text-sm text-muted-foreground">In the app, link each folder it asks for. The app shows exactly which ones.</div>}
         <NextButton onClick={onDone}>
           Continue <ArrowRight />
         </NextButton>
@@ -307,7 +307,22 @@ function ConnectStep({ id, name, os, onDone }: { id: string; name: string; os: s
             <ChoiceCard selected={method === "syncthing"} onClick={() => setMethod("syncthing")} icon={<Network className="size-5" />} title="Syncthing" hint="Use Syncthing on the device. Best if you already run it." />
           </div>
         )}
-        {method === "app" && (
+        {mayRunSlot(os) && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <ChoiceCard selected={method === "syncthing"} onClick={() => setMethod("syncthing")} icon={<Network className="size-5" />} title="Syncthing" hint="Use Syncthing on the device." />
+            <ChoiceCard selected={method === "app"} onClick={() => setMethod("app")} icon={<Smartphone className="size-5" />} title="slot" hint="For handhelds running slot, which has SaveHub built in. Just enter a code." />
+          </div>
+        )}
+        {method === "app" && mayRunSlot(os) && (
+          <div className="space-y-3">
+            <Button onClick={() => setPairOpen(true)}>
+              <Smartphone /> Get a pairing code
+            </Button>
+            <LiveStatus waiting>Waiting for {name} to pair…</LiveStatus>
+            <CompanionDialog deviceId={id} deviceName={name} slot open={pairOpen} onOpenChange={setPairOpen} />
+          </div>
+        )}
+        {method === "app" && !mayRunSlot(os) && (
           <div className="space-y-3">
             <ol className="list-decimal space-y-1.5 pl-5 text-sm">
               <li>Install the SaveHub app on {name} and open it.</li>

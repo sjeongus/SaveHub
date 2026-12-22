@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ChevronRight, ArrowRightLeft, FolderSync, Gamepad2, Loader2, RefreshCw, Save, Layers3, Users, Clock3, Smartphone, Copy, Check, KeyRound, ChevronDown, Unlink, Folder, Trash2, Wand2 } from "lucide-react";
 import { api, type CleanupItem, type CompanionCode, type SystemCard } from "@/lib/api";
+import { companionOS, mayRunSlot } from "@/lib/guides";
 import { itemEnter } from "@/lib/motion";
 import { cn, timeAgo } from "@/lib/utils";
 import { Crumbs, PageHeader } from "@/components/layout";
@@ -138,7 +139,7 @@ function formatCountdown(expiresAt: number, nowSec: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-export function CompanionDialog({ deviceId, deviceName, open, onOpenChange }: { deviceId: string; deviceName: string; open: boolean; onOpenChange: (v: boolean) => void }) {
+export function CompanionDialog({ deviceId, deviceName, slot = false, open, onOpenChange }: { deviceId: string; deviceName: string; slot?: boolean; open: boolean; onOpenChange: (v: boolean) => void }) {
   const qc = useQueryClient();
   const [issued, setIssued] = useState<CompanionCode | null>(null);
   const [showRePairCode, setShowRePairCode] = useState(false);
@@ -234,8 +235,10 @@ export function CompanionDialog({ deviceId, deviceName, open, onOpenChange }: { 
           </DialogTitle>
           <DialogDescription>
             {paired
-              ? "Connected Android companion app details, detected emulators, and Syncthing folder status."
-              : "Connect the SaveHub Companion Android app to configure this handheld's Syncthing folders in one tap."}
+              ? "How this device is connected, and the folders it syncs."
+              : slot
+                ? "slot has SaveHub built in. Enter this code on the handheld to connect it."
+                : "Connect the SaveHub Companion Android app to configure this handheld's Syncthing folders in one tap."}
           </DialogDescription>
         </DialogHeader>
 
@@ -284,20 +287,31 @@ export function CompanionDialog({ deviceId, deviceName, open, onOpenChange }: { 
               </Button>
             </div>
 
-            <ol className="space-y-2 text-sm text-muted-foreground">
-              <li className="flex gap-2.5">
-                <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">1</span>
-                <span>Open <b>SaveHub Companion</b> on your Android handheld and enter the Hub URL above.</span>
-              </li>
-              <li className="flex gap-2.5">
-                <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">2</span>
-                <span>Type the 6-digit code and tap <b>Pair this device</b>. This window updates automatically once paired.</span>
-              </li>
-              <li className="flex gap-2.5">
-                <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">3</span>
-                <span>Connect Syncthing-Fork&apos;s local API key in the app to review and apply your save folders in one tap.</span>
-              </li>
-            </ol>
+            {slot ? (
+              <ol className="list-decimal space-y-2 pl-5 text-sm text-muted-foreground">
+                <li>In slot, open the menu, then <b>Network → SaveHub</b>, and turn it on.</li>
+                <li>
+                  Choose <b>Pair</b>. If Syncthing already connects it to SaveHub, slot finds the address by itself. Otherwise type the Hub URL above
+                  {hubUrl.startsWith("https") ? ", using SaveHub's http:// address on your network, as slot can't use https." : "."}
+                </li>
+                <li>Type the 6-digit code. This window updates once it's paired.</li>
+              </ol>
+            ) : (
+              <ol className="space-y-2 text-sm text-muted-foreground">
+                <li className="flex gap-2.5">
+                  <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">1</span>
+                  <span>Open <b>SaveHub Companion</b> on your Android handheld and enter the Hub URL above.</span>
+                </li>
+                <li className="flex gap-2.5">
+                  <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">2</span>
+                  <span>Type the 6-digit code and tap <b>Pair this device</b>. This window updates automatically once paired.</span>
+                </li>
+                <li className="flex gap-2.5">
+                  <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">3</span>
+                  <span>Connect Syncthing-Fork&apos;s local API key in the app to review and apply your save folders in one tap.</span>
+                </li>
+              </ol>
+            )}
 
             {paired && (
               <div className="flex justify-end">
@@ -312,12 +326,12 @@ export function CompanionDialog({ deviceId, deviceName, open, onOpenChange }: { 
             <div className="flex flex-wrap items-center gap-3 rounded-2xl border bg-muted/30 p-4">
               <Badge variant="success">Paired</Badge>
               <Badge variant={st?.sync_mode === "direct" ? "default" : "secondary"}>
-                {st?.sync_mode === "direct" ? "Direct sync" : "Syncthing-Fork"}
+                {st?.sync_mode === "direct" ? "Direct sync" : "Syncthing"}
               </Badge>
               <div className="min-w-0 flex-1">
-                <div className="font-medium">{st?.model || "Android handheld"}</div>
+                <div className="font-medium">{st?.model || "Handheld"}</div>
                 <div className="text-xs text-muted-foreground">
-                  {st?.os_version ? `Android ${st.os_version}` : "Android"}
+                  {companionOS(st?.os_version) || "Companion"}
                   {st?.syncthing_id ? ` · Syncthing ${st.syncthing_id.slice(0, 7)}` : ""}
                   {st?.last_seen ? ` · Last seen ${timeAgo(st.last_seen)}` : ""}
                 </div>
@@ -563,11 +577,11 @@ export function DevicePage() {
         }
         actions={
           <>
-            {d.kind !== "shared" && (data.companion?.paired || data.os === "android") && (
-              <Button variant={data.companion?.paired ? "outline" : "default"} onClick={() => setCompanionOpen(true)}>
+            {d.kind !== "shared" && (data.companion?.paired || data.os === "android" || (mayRunSlot(data.os) && d.icon === "handheld")) && (
+              <Button variant={data.companion?.paired || data.os !== "android" ? "outline" : "default"} onClick={() => setCompanionOpen(true)}>
                 {data.companion?.paired && <span className="size-2 rounded-full bg-success" />}
                 <Smartphone className="size-4" />
-                {data.companion?.paired ? `Companion · ${data.companion.model || "Android"}` : "Pair Android app"}
+                {data.companion?.paired ? `Companion · ${data.companion.model || "Paired"}` : data.os === "android" ? "Pair Android app" : "Pair slot"}
               </Button>
             )}
             {d.kind === "shared" && (
@@ -627,7 +641,7 @@ export function DevicePage() {
           <SyncMap device={d.id} onlySyncing />
         </TabsContent>
       </Tabs>
-      <CompanionDialog deviceId={d.id} deviceName={d.display_name} open={companionOpen} onOpenChange={setCompanionOpen} />
+      <CompanionDialog deviceId={d.id} deviceName={d.display_name} slot={mayRunSlot(data.os)} open={companionOpen} onOpenChange={setCompanionOpen} />
     </>
   );
 }

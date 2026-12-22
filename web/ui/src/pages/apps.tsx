@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AppWindow, FolderOpen, Loader2, Plus, Smartphone, Sparkles, Trash2, Undo2, Save, Info, Wand2, X } from "lucide-react";
 import { api, type DeviceApps, type LayoutDef, type Profile, type ProfileCore } from "@/lib/api";
+import { companionOS } from "@/lib/guides";
 import { cn } from "@/lib/utils";
 import { SystemIcon, systemColors } from "@/components/icons/systems";
 import { Button } from "@/components/ui/button";
@@ -347,7 +348,7 @@ export function AppsEditor({ device }: { device: string }) {
             {data.companion?.paired && (
               <Badge variant="secondary" className="gap-1 font-normal">
                 <Smartphone className="size-3 text-primary" />
-                Reported by companion · {[data.companion.model, data.companion.os_version ? `Android ${data.companion.os_version}` : ""].filter(Boolean).join(" (") + (data.companion.model && data.companion.os_version ? ")" : "")}
+                Reported by companion · {[data.companion.model, companionOS(data.companion.os_version)].filter(Boolean).join(" (") + (data.companion.model && data.companion.os_version ? ")" : "")}
               </Badge>
             )}
           </div>

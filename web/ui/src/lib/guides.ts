@@ -17,7 +17,7 @@ export const osChoices: Record<string, OSChoice[]> = {
   handheld: [
     { os: "muos", label: "muOS", hint: "Anbernic RG35XX, RG40XX and others" },
     { os: "onion", label: "OnionOS", hint: "Miyoo Mini / Mini Plus" },
-    { os: "linux", label: "Something else", hint: "Knulli, ROCKNIX, Batocera and other Linux firmware" },
+    { os: "linux", label: "Something else", hint: "slot, Knulli, ROCKNIX, Batocera and other Linux firmware" },
   ],
   handheldpc: [
     { os: "steamos", label: "SteamOS", hint: "Steam Deck or another handheld on SteamOS, including EmuDeck setups" },
@@ -33,6 +33,12 @@ export const osChoices: Record<string, OSChoice[]> = {
 osChoices.all = [{ os: "android", label: "Android", hint: "" }, ...osChoices.handheld.slice(0, 2), { os: "steamos", label: "SteamOS", hint: "" }, ...osChoices.pc];
 
 const osLabels: Record<string, string> = { android: "Android", muos: "muOS", onion: "OnionOS", steamos: "SteamOS", windows: "Windows", macos: "macOS", linux: "Linux", ios: "iOS" };
+
+/** slot, a frontend for Anbernic handhelds, has SaveHub built in and pairs with a code like the Android app. */
+export const mayRunSlot = (os?: string) => os === "linux" || os === "muos";
+
+/** The companion's OS as people know it: Android reports a bare number, slot a name. */
+export const companionOS = (version?: string) => (!version ? "" : /^\d/.test(version) ? `Android ${version}` : version);
 
 export const installSyncthing: Record<string, string> = {
   android: "Install Syncthing-Fork (from Google Play or F-Droid) and open it once.",

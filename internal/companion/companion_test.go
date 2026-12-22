@@ -103,6 +103,21 @@ func TestNewCodeAndPairFlow(t *testing.T) {
 		t.Fatalf("expected OS auto-set to android, got %q", d.OS)
 	}
 
+	// slot says it is Linux.
+	if err := db.UpsertDevice(ctx, store.DB, db.Device{ID: "rg35xxh", DisplayName: "RG35XXH", RootPath: "rg35xxh"}); err != nil {
+		t.Fatal(err)
+	}
+	slotCode, _, err := NewCode(ctx, store.DB, "rg35xxh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Pair(ctx, store, nil, PairRequest{Code: slotCode, OS: "linux", OSVersion: "BaseOS", SyncMode: "direct"}); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := db.GetDevice(ctx, store.DB, "rg35xxh"); err != nil || d.OS != "linux" {
+		t.Fatalf("expected linux, got %q (%v)", d.OS, err)
+	}
+
 	// Replay of the redeemed code must return ErrInvalidCode.
 	if _, err := Pair(ctx, store, nil, PairRequest{Code: code3}); !errors.Is(err, ErrInvalidCode) {
 		t.Fatalf("expected ErrInvalidCode on replay, got %v", err)

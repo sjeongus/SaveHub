@@ -84,7 +84,7 @@ function DeviceTile({ d, index }: { d: DeviceCard; index: number }) {
               {d.kind === "shared" ? <Users className="size-3.5" /> : <Radio className="size-3.5" />}
               <span>{statusLabel}</span>
               {d.companion_paired && (
-                <Tooltip content="Android companion paired">
+                <Tooltip content="Companion paired">
                   <span className="inline-flex items-center gap-1 rounded-md bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                     <Smartphone className="size-3" /> App
                   </span>
