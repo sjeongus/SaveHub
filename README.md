@@ -39,7 +39,7 @@ See [Android companion app](#android-companion-app) for details.
 
 ### slot on Anbernic handhelds
 
-[slot's network fork](https://github.com/sjeongus/slot) has a small companion built in. Add the handheld in SaveHub, open its page, choose **Pair slot**, then type the code on the handheld under **Network → SaveHub**. slot only speaks plain HTTP, so give it SaveHub's `http://` address.
+[slot's network fork](https://github.com/sjeongus/slot) has a small companion built in. Add the handheld in SaveHub, open its page, choose **Pair slot**, then type the code on the handheld under **General → Wi-Fi → SaveHub**. slot only speaks plain HTTP, so give it SaveHub's `http://` address.
 
 ## Docker
 

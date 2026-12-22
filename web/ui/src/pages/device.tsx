@@ -289,7 +289,7 @@ export function CompanionDialog({ deviceId, deviceName, slot = false, open, onOp
 
             {slot ? (
               <ol className="list-decimal space-y-2 pl-5 text-sm text-muted-foreground">
-                <li>In slot, open the menu, then <b>Network → SaveHub</b>, and turn it on.</li>
+                <li>In slot, open the menu, then <b>General → Wi-Fi → SaveHub</b>, and turn it on.</li>
                 <li>
                   Choose <b>Pair</b>. If Syncthing already connects it to SaveHub, slot finds the address by itself. Otherwise type the Hub URL above
                   {hubUrl.startsWith("https") ? ", using SaveHub's http:// address on your network, as slot can't use https." : "."}
