@@ -114,8 +114,22 @@ func TestNewCodeAndPairFlow(t *testing.T) {
 	if _, err := Pair(ctx, store, nil, PairRequest{Code: slotCode, OS: "linux", OSVersion: "BaseOS", SyncMode: "direct"}); err != nil {
 		t.Fatal(err)
 	}
-	if d, err := db.GetDevice(ctx, store.DB, "rg35xxh"); err != nil || d.OS != "linux" {
-		t.Fatalf("expected linux, got %q (%v)", d.OS, err)
+	if d, err := db.GetDevice(ctx, store.DB, "rg35xxh"); err != nil || d.OS != "slot" {
+		t.Fatalf("expected slot, got %q (%v)", d.OS, err)
+	}
+
+	// It also corrects a device marked as something else.
+	if err := db.SetDeviceOS(ctx, store.DB, "rg35xxh", "muos"); err != nil {
+		t.Fatal(err)
+	}
+	if slotCode, _, err = NewCode(ctx, store.DB, "rg35xxh"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Pair(ctx, store, nil, PairRequest{Code: slotCode, OS: "linux"}); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := db.GetDevice(ctx, store.DB, "rg35xxh"); err != nil || d.OS != "slot" {
+		t.Fatalf("expected muos corrected to slot, got %q (%v)", d.OS, err)
 	}
 
 	// Replay of the redeemed code must return ErrInvalidCode.

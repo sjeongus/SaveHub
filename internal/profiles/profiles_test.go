@@ -38,6 +38,11 @@ func TestAdaptersFromProfiles(t *testing.T) {
 	if l, _ := LayoutByID("pokedaisy"); l.AvailableOn("onion") || !l.AvailableOn("android") || !l.AvailableOn("") {
 		t.Fatal("pokedaisy availability")
 	}
+	for _, l := range Layouts {
+		if l.AvailableOn("slot") != (l.ID == "retroarch") {
+			t.Fatalf("slot keeps saves as sorted RetroArch does, and only so: %s", l.ID)
+		}
+	}
 	if GuessOS("AYN Thor") != "android" || GuessOS("Miyoo Mini Plus - OnionOS") != "onion" || GuessOS("Steam Deck") != "steamos" || GuessOS("rg35xxh_muos") != "muos" {
 		t.Fatal("GuessOS")
 	}

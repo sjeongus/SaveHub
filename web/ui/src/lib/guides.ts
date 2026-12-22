@@ -15,9 +15,10 @@ export type OSChoice = { os: string; label: string; hint: string };
 /** Second question, asked in device setup: which OS exactly, narrowed by the family picked above. */
 export const osChoices: Record<string, OSChoice[]> = {
   handheld: [
+    { os: "slot", label: "slot", hint: "Anbernic handhelds with the slot frontend, such as the RG35XXH. Pairs with a code" },
     { os: "muos", label: "muOS", hint: "Anbernic RG35XX, RG40XX and others" },
     { os: "onion", label: "OnionOS", hint: "Miyoo Mini / Mini Plus" },
-    { os: "linux", label: "Something else", hint: "slot, Knulli, ROCKNIX, Batocera and other Linux firmware" },
+    { os: "linux", label: "Something else", hint: "Knulli, ROCKNIX, Batocera and other Linux firmware" },
   ],
   handheldpc: [
     { os: "steamos", label: "SteamOS", hint: "Steam Deck or another handheld on SteamOS, including EmuDeck setups" },
@@ -30,12 +31,12 @@ export const osChoices: Record<string, OSChoice[]> = {
     { os: "linux", label: "Linux", hint: "" },
   ],
 };
-osChoices.all = [{ os: "android", label: "Android", hint: "" }, ...osChoices.handheld.slice(0, 2), { os: "steamos", label: "SteamOS", hint: "" }, ...osChoices.pc];
+osChoices.all = [{ os: "android", label: "Android", hint: "" }, ...osChoices.handheld.slice(0, 3), { os: "steamos", label: "SteamOS", hint: "" }, ...osChoices.pc];
 
-const osLabels: Record<string, string> = { android: "Android", muos: "muOS", onion: "OnionOS", steamos: "SteamOS", windows: "Windows", macos: "macOS", linux: "Linux", ios: "iOS" };
+const osLabels: Record<string, string> = { android: "Android", muos: "muOS", slot: "slot", onion: "OnionOS", steamos: "SteamOS", windows: "Windows", macos: "macOS", linux: "Linux", ios: "iOS" };
 
 /** slot, a frontend for Anbernic handhelds, has SaveHub built in and pairs with a code like the Android app. */
-export const mayRunSlot = (os?: string) => os === "linux" || os === "muos";
+export const isSlot = (os?: string) => os === "slot";
 
 /** The companion's OS as people know it: Android reports a bare number, slot a name. */
 export const companionOS = (version?: string) => (!version ? "" : /^\d/.test(version) ? `Android ${version}` : version);
@@ -43,6 +44,7 @@ export const companionOS = (version?: string) => (!version ? "" : /^\d/.test(ver
 export const installSyncthing: Record<string, string> = {
   android: "Install Syncthing-Fork (from Google Play or F-Droid) and open it once.",
   muos: "Turn on Syncthing in muOS: Configuration → Web Services → Syncthing.",
+  slot: "Turn on Syncthing in slot: General → Wi-Fi → Syncthing.",
   onion: "Install Syncthing from Onion's Package Manager (Apps), then start it.",
   steamos: "In Desktop Mode, install Syncthing from the Discover store (SyncThingy works too).",
   windows: "Install Syncthing for Windows from syncthing.net (SyncTrayzor is an easy option).",
@@ -52,6 +54,7 @@ export const installSyncthing: Record<string, string> = {
 
 export const addHubSteps: Record<string, string[]> = {
   android: ["Open Syncthing on the device.", "Go to Devices and tap +.", "Scan the code below (or paste the ID) and save."],
+  slot: ["On the handheld, open General → Wi-Fi → Syncthing → Device ID. It shows the address and login of Syncthing's web page.", "Open that page on a computer and click Add Remote Device.", "Paste the ID below and save."],
   default: ["Open Syncthing's web page on the device (usually http://localhost:8384).", "Click Add Remote Device.", "Paste the ID below (or scan the code) and save."],
 };
 

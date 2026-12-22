@@ -79,7 +79,7 @@ type PairRequest struct {
 	Code          string   `json:"code"`
 	SyncthingID   string   `json:"syncthing_device_id"`
 	Model         string   `json:"model"`
-	OS            string   `json:"os,omitempty"` // "linux" from slot; the Android app sends nothing
+	OS            string   `json:"os,omitempty"` // slot sends "linux"; the Android app sends nothing
 	OSVersion     string   `json:"os_version"`
 	InstalledApps []string `json:"installed_packages"`
 	SyncMode      string   `json:"sync_mode,omitempty"`
@@ -129,10 +129,11 @@ func Pair(ctx context.Context, store *db.Store, st *syncthing.Client, req PairRe
 			d.ID, hash(token), req.SyncthingID, req.Model, req.OSVersion, string(inst), mode, now, now); err != nil {
 			return err
 		}
-		if d.OS == "" {
+		// Only slot names its OS, so that settles what the device runs, even if it was marked as something else.
+		if d.OS == "" || req.OS == "linux" {
 			os := "android"
 			if req.OS == "linux" {
-				os = req.OS
+				os = "slot"
 			}
 			if err := db.SetDeviceOS(ctx, tx, d.ID, os); err != nil {
 				return err

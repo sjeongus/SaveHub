@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AppWindow, ArrowRight, Cpu, ExternalLink, FolderSync, Loader2, Network, PartyPopper, Smartphone, TriangleAlert, Users } from "lucide-react";
 import { api, type ConnFolder, type Profile } from "@/lib/api";
-import { appDir, appDirTip, addHubSteps, installSyncthing, mayRunSlot, osChoices, osName } from "@/lib/guides";
+import { appDir, appDirTip, addHubSteps, installSyncthing, isSlot, osChoices, osName } from "@/lib/guides";
 import { cn } from "@/lib/utils";
 import { Crumbs, PageHeader } from "@/components/layout";
 import { DeviceIcon } from "@/components/icons/devices";
@@ -275,7 +275,7 @@ function ConnectStep({ id, name, os, onDone }: { id: string; name: string; os: s
     onError: (e: Error) => toast.error(e.message),
   });
   useEffect(() => {
-    if (c && !c.peer_id && !c.companion.paired && method === null) setMethod(os === "android" ? "app" : "syncthing");
+    if (c && !c.peer_id && !c.companion.paired && method === null) setMethod(os === "android" || isSlot(os) ? "app" : "syncthing");
   }, [c, os, method]);
   if (!c || !apps) return <Skeleton className="h-40" />;
   const allAccepted = c.folders.length > 0 && c.folders.every((f) => f.state === "accepted");
@@ -288,7 +288,7 @@ function ConnectStep({ id, name, os, onDone }: { id: string; name: string; os: s
           Connected with the SaveHub app{c.companion.model ? ` on ${c.companion.model}` : ""}.
           {c.companion.sync_mode === "direct" ? " It syncs directly, no Syncthing needed." : " It uses Syncthing on the device."}
         </LiveStatus>
-        {c.companion.sync_mode === "direct" && !mayRunSlot(os) && <div className="text-sm text-muted-foreground">In the app, link each folder it asks for. The app shows exactly which ones.</div>}
+        {c.companion.sync_mode === "direct" && !isSlot(os) && <div className="text-sm text-muted-foreground">In the app, link each folder it asks for. The app shows exactly which ones.</div>}
         <NextButton onClick={onDone}>
           Continue <ArrowRight />
         </NextButton>
@@ -307,13 +307,13 @@ function ConnectStep({ id, name, os, onDone }: { id: string; name: string; os: s
             <ChoiceCard selected={method === "syncthing"} onClick={() => setMethod("syncthing")} icon={<Network className="size-5" />} title="Syncthing" hint="Use Syncthing on the device. Best if you already run it." />
           </div>
         )}
-        {mayRunSlot(os) && (
+        {isSlot(os) && (
           <div className="grid gap-3 sm:grid-cols-2">
-            <ChoiceCard selected={method === "syncthing"} onClick={() => setMethod("syncthing")} icon={<Network className="size-5" />} title="Syncthing" hint="Use Syncthing on the device." />
-            <ChoiceCard selected={method === "app"} onClick={() => setMethod("app")} icon={<Smartphone className="size-5" />} title="slot" hint="For handhelds running slot, which has SaveHub built in. Just enter a code." />
+            <ChoiceCard selected={method === "app"} onClick={() => setMethod("app")} icon={<Smartphone className="size-5" />} title="Pair slot" hint="SaveHub is built in. Just enter a code." badge={<Badge>Easiest</Badge>} />
+            <ChoiceCard selected={method === "syncthing"} onClick={() => setMethod("syncthing")} icon={<Network className="size-5" />} title="Syncthing" hint="Set up Syncthing on the device yourself." />
           </div>
         )}
-        {method === "app" && mayRunSlot(os) && (
+        {method === "app" && isSlot(os) && (
           <div className="space-y-3">
             <Button onClick={() => setPairOpen(true)}>
               <Smartphone /> Get a pairing code
@@ -322,7 +322,7 @@ function ConnectStep({ id, name, os, onDone }: { id: string; name: string; os: s
             <CompanionDialog deviceId={id} deviceName={name} slot open={pairOpen} onOpenChange={setPairOpen} />
           </div>
         )}
-        {method === "app" && !mayRunSlot(os) && (
+        {method === "app" && !isSlot(os) && (
           <div className="space-y-3">
             <ol className="list-decimal space-y-1.5 pl-5 text-sm">
               <li>Install the SaveHub app on {name} and open it.</li>
@@ -475,17 +475,17 @@ function ConnectStep({ id, name, os, onDone }: { id: string; name: string; os: s
           </a>
         </Button>
       )}
-      {os === "android" && !allAccepted && c.folders.length > 0 && (
+      {(os === "android" || isSlot(os)) && !allAccepted && c.folders.length > 0 && (
         <div className="flex flex-wrap items-center gap-3 rounded-xl border border-primary/40 bg-primary/10 p-3 text-sm">
           <Smartphone className="size-5 shrink-0 text-primary" />
           <div className="min-w-0 flex-1">
             <div className="font-medium">Skip the manual steps</div>
-            <div className="text-xs text-muted-foreground">Pair the SaveHub app on {name}: it accepts these folders and sets their paths for you, in one tap.</div>
+            <div className="text-xs text-muted-foreground">{isSlot(os) ? "Pair slot with a code" : `Pair the SaveHub app on ${name}`}: it accepts these folders and sets their paths for you.</div>
           </div>
           <Button size="sm" onClick={() => setPairOpen(true)}>
-            Pair the app
+            {isSlot(os) ? "Pair slot" : "Pair the app"}
           </Button>
-          <CompanionDialog deviceId={id} deviceName={name} open={pairOpen} onOpenChange={setPairOpen} />
+          <CompanionDialog deviceId={id} deviceName={name} slot={isSlot(os)} open={pairOpen} onOpenChange={setPairOpen} />
         </div>
       )}
       {allAccepted && (

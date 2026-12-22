@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ChevronRight, ArrowRightLeft, FolderSync, Gamepad2, Loader2, RefreshCw, Save, Layers3, Users, Clock3, Smartphone, Copy, Check, KeyRound, ChevronDown, Unlink, Folder, Trash2, Wand2 } from "lucide-react";
 import { api, type CleanupItem, type CompanionCode, type SystemCard } from "@/lib/api";
-import { companionOS, mayRunSlot } from "@/lib/guides";
+import { companionOS, isSlot } from "@/lib/guides";
 import { itemEnter } from "@/lib/motion";
 import { cn, timeAgo } from "@/lib/utils";
 import { Crumbs, PageHeader } from "@/components/layout";
@@ -577,7 +577,7 @@ export function DevicePage() {
         }
         actions={
           <>
-            {d.kind !== "shared" && (data.companion?.paired || data.os === "android" || (mayRunSlot(data.os) && d.icon === "handheld")) && (
+            {d.kind !== "shared" && (data.companion?.paired || data.os === "android" || isSlot(data.os)) && (
               <Button variant={data.companion?.paired || data.os !== "android" ? "outline" : "default"} onClick={() => setCompanionOpen(true)}>
                 {data.companion?.paired && <span className="size-2 rounded-full bg-success" />}
                 <Smartphone className="size-4" />
@@ -641,7 +641,7 @@ export function DevicePage() {
           <SyncMap device={d.id} onlySyncing />
         </TabsContent>
       </Tabs>
-      <CompanionDialog deviceId={d.id} deviceName={d.display_name} slot={mayRunSlot(data.os)} open={companionOpen} onOpenChange={setCompanionOpen} />
+      <CompanionDialog deviceId={d.id} deviceName={d.display_name} slot={isSlot(data.os)} open={companionOpen} onOpenChange={setCompanionOpen} />
     </>
   );
 }

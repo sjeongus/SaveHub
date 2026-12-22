@@ -328,6 +328,7 @@ export function AppsEditor({ device }: { device: string }) {
     mutationFn: (os: string) => api.saveApps(device, { os }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["apps", device] });
+      qc.invalidateQueries({ queryKey: ["device", device] });
       toast.success("Operating system saved");
     },
   });

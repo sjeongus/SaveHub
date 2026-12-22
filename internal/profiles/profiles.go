@@ -36,7 +36,7 @@ var OSes = []struct {
 	Name string `json:"name"`
 }{
 	{"android", "Android"}, {"steamos", "SteamOS"}, {"linux", "Linux"}, {"windows", "Windows"}, {"macos", "macOS"},
-	{"ios", "iOS / iPadOS"}, {"onion", "OnionOS"}, {"muos", "muOS"},
+	{"ios", "iOS / iPadOS"}, {"onion", "OnionOS"}, {"muos", "muOS"}, {"slot", "slot"},
 }
 
 var desktop = []string{"android", "steamos", "linux", "windows", "macos", "ios"}
@@ -86,7 +86,7 @@ func GuessOS(name string) string {
 
 // Layouts known to SaveHub.
 var Layouts = []Layout{
-	{ID: "retroarch", Name: "RetroArch", Description: "Saves and states sorted into one folder per core (RetroArch's “sort by core” on).", Saves: "saves", States: "states", Platforms: desktop},
+	{ID: "retroarch", Name: "RetroArch", Description: "Saves and states sorted into one folder per core (RetroArch's “sort by core” on).", Saves: "saves", States: "states", Platforms: append([]string{"slot"}, desktop...)},
 	{ID: "retroarch-flat", Name: "RetroArch (unsorted)", Description: "All saves in one folder, all states in another.", Saves: "saves", States: "states", Flat: true, Platforms: desktop},
 	{ID: "onion", Name: "OnionOS", Description: "Miyoo Mini / Mini Plus. Base = SD card root.", Saves: "Saves/CurrentProfile/saves", States: "Saves/CurrentProfile/states", Platforms: []string{"onion"}},
 	{ID: "muos", Name: "muOS", Description: "Anbernic and others. Base = /mnt/mmc (or the SD card).", Saves: "MUOS/save/file", States: "MUOS/save/state", Platforms: []string{"muos"}},
