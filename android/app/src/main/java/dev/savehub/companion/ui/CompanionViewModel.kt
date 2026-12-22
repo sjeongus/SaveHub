@@ -7,7 +7,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.savehub.companion.core.ApplyOutcome
 import dev.savehub.companion.core.ApplyStepProgress
-import dev.savehub.companion.core.DirectSyncEngine
 import dev.savehub.companion.core.DirectSyncOutcome
 import dev.savehub.companion.core.DirectSyncPlan
 import dev.savehub.companion.core.DirectSyncProgress
@@ -24,20 +23,25 @@ import dev.savehub.companion.core.SaveHubApiException
 import dev.savehub.companion.core.SaveHubClient
 import dev.savehub.companion.core.SyncMode
 import dev.savehub.companion.core.SyncthingProtocol
+import dev.savehub.companion.data.BackgroundSync
+import dev.savehub.companion.data.BackgroundSyncSettings
 import dev.savehub.companion.data.CompanionPreferences
+import dev.savehub.companion.data.DirectSyncRunner
+import dev.savehub.companion.data.RunResult
+import dev.savehub.companion.data.SyncTrigger
+import dev.savehub.companion.data.effectiveSyncMode
 import dev.savehub.companion.data.DeviceFacts
 import dev.savehub.companion.data.DeviceInspector
 import dev.savehub.companion.data.PreferencesStore
-import dev.savehub.companion.data.SafDirectFileStore
 import dev.savehub.companion.ui.components.CompanionTab
 import dev.savehub.companion.ui.theme.ThemeMode
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 data class CompanionUiState(
     val prefsLoaded: Boolean = false,
@@ -76,6 +80,8 @@ data class CompanionUiState(
     val directSyncProgress: DirectSyncProgress? = null,
     val directSyncOutcome: DirectSyncOutcome? = null,
     val directSyncError: String? = null,
+    /** SaveHub is exempt from battery optimization, so background syncs run on time. */
+    val backgroundUnrestricted: Boolean = true,
 
     // Apply modal & logs
     val showApplySheet: Boolean = false,
@@ -91,6 +97,7 @@ data class CompanionUiState(
 class CompanionViewModel(application: Application) : AndroidViewModel(application) {
     private val store = PreferencesStore(application)
     private val saveHubClient = SaveHubClient()
+    private val directRunner = DirectSyncRunner(application)
 
     private val _uiState = MutableStateFlow(
         CompanionUiState(
@@ -103,6 +110,39 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     private var lastPairedState = false
 
     init {
+        refreshBackgroundRestriction()
+
+        // Keep background work in step with the settings. The first pass (app
+        // start) leaves pending jobs alone; later changes reschedule them.
+        viewModelScope.launch {
+            var first = true
+            _uiState
+                .map { st -> Triple(st.prefs, st.effectiveSyncMode, st.prefsLoaded) }
+                .distinctUntilChanged { a, b ->
+                    a.third == b.third && a.second == b.second &&
+                        a.first.background == b.first.background && a.first.isPaired == b.first.isPaired &&
+                        a.first.directFolderUris.isNotEmpty() == b.first.directFolderUris.isNotEmpty()
+                }
+                .collect { (prefs, mode, loaded) ->
+                    if (!loaded) return@collect
+                    BackgroundSync.apply(getApplication(), prefs, mode, settingsChanged = !first)
+                    first = false
+                }
+        }
+
+        // A background run finished while the app is open: refresh the preview.
+        viewModelScope.launch {
+            store.preferencesFlow
+                .map { it.lastBackgroundRun.atMs }
+                .distinctUntilChanged()
+                .collect { at ->
+                    val st = _uiState.value
+                    if (at > 0L && st.effectiveSyncMode == SyncMode.DIRECT && st.plan != null && !st.isDirectSyncing) {
+                        refreshDirectPreviewInternal()
+                    }
+                }
+        }
+
         viewModelScope.launch {
             store.preferencesFlow.collect { prefs ->
                 _uiState.update { state ->
@@ -539,14 +579,12 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
         _uiState.update { it.copy(isScanningDirect = true, directSyncError = null) }
         try {
-            val safStore = SafDirectFileStore(getApplication(), plan.directRoots, prefs.directFolderUris)
-            val localFiles = withContext(Dispatchers.IO) { safStore.listFiles() }
-            val remote = saveHubClient.listFiles(prefs.hubUrl, prefs.token)
-            val preview = DirectSyncEngine.plan(localFiles, remote.files, prefs.directSyncBaseline)
+            // Null when a sync is running; it refreshes the preview when done.
+            val preview = directRunner.preview(plan)
             _uiState.update {
                 it.copy(
                     isScanningDirect = false,
-                    directSyncPlan = preview,
+                    directSyncPlan = preview ?: it.directSyncPlan,
                     directSyncError = null,
                 )
             }
@@ -587,22 +625,25 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                     directSyncProgress = DirectSyncProgress(0, 1, "Scanning folders and SaveHub..."),
                 )
             }
-            val safStore = SafDirectFileStore(getApplication(), plan.directRoots, prefs.directFolderUris)
-            val outcome = DirectSyncEngine.sync(
-                baseUrl = prefs.hubUrl,
-                token = prefs.token,
-                client = saveHubClient,
-                store = safStore,
-                baselineHashes = prefs.directSyncBaseline,
-            ) { prog ->
+            val result = directRunner.run(SyncTrigger.MANUAL, knownPlan = plan) { prog ->
                 _uiState.update { it.copy(directSyncProgress = prog) }
             }
-
-            store.saveDirectSyncBaseline(outcome.updatedBaseline)
+            val outcome = when (result) {
+                is RunResult.Done -> result.outcome
+                is RunResult.Skipped -> DirectSyncOutcome(
+                    succeeded = false, uploaded = 0, downloaded = 0, conflicts = 0, unchanged = 0,
+                    updatedBaseline = prefs.directSyncBaseline, logs = emptyList(), error = result.reason,
+                )
+                RunResult.Busy -> {
+                    _uiState.update { it.copy(isDirectSyncing = false, directSyncProgress = null) }
+                    return@launch
+                }
+            }
             val updatedLogs = (outcome.logs + state.recentLogs).take(30)
             val summaryMsg = when {
                 !outcome.succeeded -> outcome.error ?: "Direct sync failed"
                 outcome.conflicts > 0 -> "Synced ${outcome.uploaded} up, ${outcome.downloaded} down (${outcome.conflicts} conflict copy kept)"
+                outcome.uploaded == 0 && outcome.downloaded == 0 && outcome.deferred > 0 -> "A save is still being written; try again in a moment"
                 outcome.uploaded == 0 && outcome.downloaded == 0 -> "Everything already up to date"
                 else -> "Synced ${outcome.uploaded} up, ${outcome.downloaded} down"
             }
@@ -677,6 +718,20 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch { store.setThemeMode(mode) }
     }
 
+    fun setBackgroundSettings(settings: BackgroundSyncSettings) {
+        viewModelScope.launch { store.saveBackgroundSettings(settings) }
+    }
+
+    fun refreshBackgroundRestriction() {
+        _uiState.update { it.copy(backgroundUnrestricted = BackgroundSync.isUnrestricted(getApplication())) }
+    }
+
+    fun requestUnrestrictedBackground() {
+        if (!BackgroundSync.requestUnrestricted(getApplication())) {
+            postMessage("Open Settings > Apps > SaveHub > Battery and choose Unrestricted")
+        }
+    }
+
     fun setDynamicColor(enabled: Boolean) {
         viewModelScope.launch { store.setDynamicColor(enabled) }
     }
@@ -684,6 +739,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     fun unpair() {
         viewModelScope.launch {
             store.clearPairing()
+            directRunner.clearCache()
             _uiState.update {
                 it.copy(
                     plan = null,
@@ -708,15 +764,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         LocalSyncthingClient(hostOrUrl = host, apiKey = key, protocol = proto)
 
     private fun resolveEffectiveSyncMode(prefs: CompanionPreferences, facts: DeviceFacts): SyncMode =
-        when (prefs.syncModePref) {
-            SyncMode.DIRECT.wireValue -> SyncMode.DIRECT
-            SyncMode.SYNCTHING.wireValue -> SyncMode.SYNCTHING
-            else -> if (facts.syncthingPackage != null || prefs.hasSyncthingKey) {
-                SyncMode.SYNCTHING
-            } else {
-                SyncMode.DIRECT
-            }
-        }
+        prefs.effectiveSyncMode(facts)
 
     private fun CompanionUiState.withReconciled(): CompanionUiState {
         val mode = resolveEffectiveSyncMode(prefs, deviceFacts)

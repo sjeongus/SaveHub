@@ -1,5 +1,6 @@
 package dev.savehub.companion.core
 
+import kotlinx.serialization.Serializable
 import java.security.MessageDigest
 
 data class LocalSyncFile(
@@ -73,6 +74,26 @@ object DirectSyncPaths {
     }
 }
 
+/** A file's hash as of a given size and modification time, so unchanged files aren't re-read. */
+@Serializable
+data class CachedHash(
+    val size: Long,
+    val mtimeMs: Long,
+    val sha256: String,
+)
+
+/** What the app remembers between direct syncs to keep background runs cheap. */
+@Serializable
+data class DirectSyncCache(
+    /** Local file hashes keyed by device-relative path. */
+    val hashes: Map<String, CachedHash> = emptyMap(),
+    val planEtag: String = "",
+    val plan: HubPlan? = null,
+    val filesEtag: String = "",
+    val remoteFiles: List<RemoteSyncFile> = emptyList(),
+    val gzipUploads: Boolean = false,
+)
+
 data class DirectUploadCandidate(
     val local: LocalSyncFile,
     val baseSha256: String,
@@ -112,6 +133,8 @@ data class DirectSyncOutcome(
     val updatedBaseline: Map<String, String>,
     val logs: List<String>,
     val error: String? = null,
+    /** Uploads held back because the file was still being written. */
+    val deferred: Int = 0,
 )
 
 object DirectSyncEngine {
@@ -181,6 +204,14 @@ object DirectSyncEngine {
         )
     }
 
+    /**
+     * True when every local save still matches the last synced version, so a
+     * run triggered by a local file change has nothing to upload and can skip
+     * the network entirely.
+     */
+    fun localUnchanged(localFiles: List<LocalSyncFile>, baselineHashes: Map<String, String>): Boolean =
+        localFiles.all { it.size == 0L || baselineHashes[it.relPath]?.equals(it.sha256, ignoreCase = true) == true }
+
     suspend fun sync(
         baseUrl: String,
         token: String,
@@ -188,14 +219,38 @@ object DirectSyncEngine {
         store: DirectFileStore,
         baselineHashes: Map<String, String>,
         onProgress: (DirectSyncProgress) -> Unit = {},
+    ): DirectSyncOutcome = try {
+        onProgress(DirectSyncProgress(0, 1, "Scanning local and SaveHub saves..."))
+        val localFiles = store.listFiles()
+        val remoteFiles = client.listFiles(baseUrl, token).files
+        execute(baseUrl, token, client, store, localFiles, remoteFiles, baselineHashes, onProgress = onProgress)
+    } catch (t: Throwable) {
+        failed(t, baselineHashes, mutableListOf())
+    }
+
+    /**
+     * Transfers what [plan] says is out of date.
+     *
+     * [deferModifiedAfterSec] (epoch seconds, 0 = off) holds back uploads of
+     * files modified after that time: an emulator may still be writing them,
+     * so they go up on the next run instead.
+     */
+    suspend fun execute(
+        baseUrl: String,
+        token: String,
+        client: SaveHubClient,
+        store: DirectFileStore,
+        localFiles: List<LocalSyncFile>,
+        remoteFiles: List<RemoteSyncFile>,
+        baselineHashes: Map<String, String>,
+        deferModifiedAfterSec: Long = 0L,
+        gzipUploads: Boolean = false,
+        onProgress: (DirectSyncProgress) -> Unit = {},
     ): DirectSyncOutcome {
         val logs = mutableListOf<String>()
         val newBaseline = baselineHashes.toMutableMap()
 
         return try {
-            onProgress(DirectSyncProgress(0, 1, "Scanning local and SaveHub saves..."))
-            val localFiles = store.listFiles()
-            val remoteFiles = client.listFiles(baseUrl, token).files
             val syncPlan = plan(localFiles, remoteFiles, baselineHashes)
 
             // Record already-matching files in baseline.
@@ -215,6 +270,7 @@ object DirectSyncEngine {
             var downloaded = 0
             var uploaded = 0
             var conflicts = 0
+            var deferred = 0
 
             for (dl in syncPlan.toDownload) {
                 step++
@@ -229,6 +285,11 @@ object DirectSyncEngine {
 
             for (up in syncPlan.toUpload) {
                 step++
+                if (deferModifiedAfterSec > 0L && up.local.mtimeSec > deferModifiedAfterSec) {
+                    deferred++
+                    logs += "Waiting for ${up.local.relPath} to finish saving; it goes up next sync"
+                    continue
+                }
                 onProgress(DirectSyncProgress(step, totalSteps, "Uploading ${up.local.relPath}..."))
                 val bytes = store.readBytes(up.local.relPath)
                 if (bytes.isEmpty()) {
@@ -242,6 +303,7 @@ object DirectSyncEngine {
                     bytes = bytes,
                     mtimeSec = up.local.mtimeSec,
                     baseSha256 = up.baseSha256,
+                    gzip = gzipUploads,
                 )
                 if (res.conflict) {
                     conflicts++
@@ -254,7 +316,7 @@ object DirectSyncEngine {
             }
 
             onProgress(DirectSyncProgress(totalSteps, totalSteps, "Direct sync complete", done = true))
-            if (downloaded == 0 && uploaded == 0 && conflicts == 0) {
+            if (downloaded == 0 && uploaded == 0 && conflicts == 0 && deferred == 0) {
                 logs += "Everything is already in sync (${syncPlan.unchangedCount} file(s))"
             }
 
@@ -266,20 +328,25 @@ object DirectSyncEngine {
                 unchanged = syncPlan.unchangedCount,
                 updatedBaseline = newBaseline,
                 logs = logs,
+                deferred = deferred,
             )
         } catch (t: Throwable) {
-            val msg = t.message ?: t::class.simpleName ?: "Direct sync failed"
-            logs += "Failed: $msg"
-            DirectSyncOutcome(
-                succeeded = false,
-                uploaded = 0,
-                downloaded = 0,
-                conflicts = 0,
-                unchanged = 0,
-                updatedBaseline = newBaseline,
-                logs = logs,
-                error = msg,
-            )
+            failed(t, newBaseline, logs)
         }
+    }
+
+    private fun failed(t: Throwable, baseline: Map<String, String>, logs: MutableList<String>): DirectSyncOutcome {
+        val msg = t.message ?: t::class.simpleName ?: "Direct sync failed"
+        logs += "Failed: $msg"
+        return DirectSyncOutcome(
+            succeeded = false,
+            uploaded = 0,
+            downloaded = 0,
+            conflicts = 0,
+            unchanged = 0,
+            updatedBaseline = baseline,
+            logs = logs,
+            error = msg,
+        )
     }
 }

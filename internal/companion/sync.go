@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"savehub/internal/adapter"
@@ -59,6 +60,40 @@ func CleanDirectRelPath(raw string) (string, error) {
 	return clean, nil
 }
 
+// hashCache remembers file hashes by path, size and mtime, so the app's
+// background polls don't re-read every save on the hub.
+var hashCache = struct {
+	sync.Mutex
+	m map[string]cachedEntry
+}{m: map[string]cachedEntry{}}
+
+type cachedEntry struct {
+	size  int64
+	mtime int64
+	sha   string
+}
+
+func cachedHash(p string, info fs.FileInfo) (string, int64, error) {
+	size, mtime := info.Size(), info.ModTime().UnixNano()
+	hashCache.Lock()
+	e, ok := hashCache.m[p]
+	hashCache.Unlock()
+	if ok && e.size == size && e.mtime == mtime {
+		return e.sha, size, nil
+	}
+	sha, n, err := vault.HashFile(p)
+	if err != nil {
+		return "", 0, err
+	}
+	hashCache.Lock()
+	if len(hashCache.m) > 200_000 {
+		hashCache.m = map[string]cachedEntry{}
+	}
+	hashCache.m[p] = cachedEntry{size: n, mtime: mtime, sha: sha}
+	hashCache.Unlock()
+	return sha, n, nil
+}
+
 // ListDeviceFiles walks a device root directory and hashes all non-ignored save files.
 func ListDeviceFiles(root string) ([]SyncFileInfo, error) {
 	out := []SyncFileInfo{}
@@ -95,7 +130,7 @@ func ListDeviceFiles(root string) ([]SyncFileInfo, error) {
 		if ierr != nil {
 			return nil
 		}
-		sha, size, herr := vault.HashFile(p)
+		sha, size, herr := cachedHash(p, info)
 		if herr != nil {
 			return nil
 		}

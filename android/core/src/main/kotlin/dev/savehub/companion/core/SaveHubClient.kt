@@ -9,7 +9,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.zip.GZIPOutputStream
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
@@ -34,6 +36,16 @@ private data class SyncModeBody(
     @SerialName("sync_mode")
     val syncMode: String,
 )
+
+/** A conditional GET result: [value] is null when the hub answered 304 Not Modified. */
+data class Conditional<T>(
+    val value: T?,
+    val etag: String,
+    /** The hub accepts gzip-encoded uploads (files listing only). */
+    val gzipUploads: Boolean = false,
+) {
+    val notModified: Boolean get() = value == null
+}
 
 class SaveHubClient(
     private val httpClient: OkHttpClient = defaultClient(),
@@ -151,6 +163,54 @@ class SaveHubClient(
         executeJson(req) { json.decodeFromString(RemoteFilesResponse.serializer(), it) }
     }
 
+    /**
+     * Fetches the plan unless it still matches [etag]. A 304 costs a few
+     * hundred bytes, which is what makes background polling cheap.
+     */
+    suspend fun fetchPlanIfChanged(baseUrl: String, token: String, etag: String): Conditional<HubPlan> =
+        withContext(Dispatchers.IO) {
+            conditionalGet(baseUrl, token, "/api/companion/plan", etag) {
+                json.decodeFromString(HubPlan.serializer(), it)
+            }
+        }
+
+    /** Lists the hub's copy of this device's saves unless it still matches [etag]. */
+    suspend fun listFilesIfChanged(baseUrl: String, token: String, etag: String): Conditional<RemoteFilesResponse> =
+        withContext(Dispatchers.IO) {
+            conditionalGet(baseUrl, token, "/api/companion/files", etag) {
+                json.decodeFromString(RemoteFilesResponse.serializer(), it)
+            }
+        }
+
+    private fun <T> conditionalGet(
+        baseUrl: String,
+        token: String,
+        path: String,
+        etag: String,
+        parse: (String) -> T,
+    ): Conditional<T> {
+        val root = normalizeBaseUrl(baseUrl)
+        require(root.isNotEmpty()) { "SaveHub URL is not configured" }
+        require(token.isNotBlank()) { "App is not paired" }
+        val req = Request.Builder()
+            .url("$root$path")
+            .header("Authorization", "Bearer $token")
+            .apply { if (etag.isNotBlank()) header("If-None-Match", etag) }
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            val gzipUploads = resp.header("X-SaveHub-Upload-Encoding").orEmpty().contains("gzip", ignoreCase = true)
+            if (resp.code == 304) {
+                return Conditional(null, resp.header("ETag") ?: etag, gzipUploads)
+            }
+            val body = resp.body.string()
+            if (!resp.isSuccessful) {
+                throw SaveHubApiException(resp.code, parseErrorMessage(body, resp.message))
+            }
+            return Conditional(parse(body), resp.header("ETag").orEmpty(), gzipUploads)
+        }
+    }
+
     suspend fun downloadFile(baseUrl: String, token: String, relPath: String): Pair<ByteArray, Long> =
         withContext(Dispatchers.IO) {
             val root = normalizeBaseUrl(baseUrl)
@@ -186,6 +246,7 @@ class SaveHubClient(
         bytes: ByteArray,
         mtimeSec: Long = 0L,
         baseSha256: String = "",
+        gzip: Boolean = false,
     ): UploadFileResponse = withContext(Dispatchers.IO) {
         val root = normalizeBaseUrl(baseUrl)
         require(root.isNotEmpty()) { "SaveHub URL is not configured" }
@@ -195,10 +256,14 @@ class SaveHubClient(
             if (mtimeSec > 0L) append("&mtime=").append(mtimeSec)
             if (baseSha256.isNotBlank()) append("&base_sha256=").append(encodeParam(baseSha256))
         }
+        // Saves are often mostly zeros or 0xFF and shrink a lot; already-compressed
+        // states don't, so only send gzip when it actually saves data.
+        val packed = if (gzip && bytes.size >= 1024) gzipBytes(bytes).takeIf { it.size < bytes.size * 9 / 10 } else null
         val req = Request.Builder()
             .url("$root/api/companion/file?$qs")
             .header("Authorization", "Bearer $token")
-            .put(bytes.toRequestBody(OCTET_MEDIA))
+            .apply { if (packed != null) header("Content-Encoding", "gzip") }
+            .put((packed ?: bytes).toRequestBody(OCTET_MEDIA))
             .build()
         httpClient.newCall(req).execute().use { resp ->
             val body = resp.body.string()
@@ -224,6 +289,12 @@ class SaveHubClient(
     private fun parseErrorMessage(body: String, fallback: String): String {
         val decoded = runCatching { json.decodeFromString<ApiErrorBody>(body).error }.getOrNull()
         return decoded?.takeIf { it.isNotBlank() } ?: fallback.ifBlank { "Request failed" }
+    }
+
+    private fun gzipBytes(bytes: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream(bytes.size / 4 + 64)
+        GZIPOutputStream(out).use { it.write(bytes) }
+        return out.toByteArray()
     }
 
     private fun encodeParam(value: String): String =

@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"io"
 	"net/http"
 	"os"
 	"path"
@@ -79,7 +78,7 @@ func (s *Server) companionPlan(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, p)
+	writeJSONCacheable(w, r, p)
 }
 
 func (s *Server) companionReport(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +141,9 @@ func (s *Server) companionListFiles(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"device_id": dev, "files": files})
+	// Tells the app it may gzip uploads (older hubs would store the gzip bytes).
+	w.Header().Set("X-SaveHub-Upload-Encoding", "gzip")
+	writeJSONCacheable(w, r, map[string]any{"device_id": dev, "files": files})
 }
 
 func (s *Server) companionDownloadFile(w http.ResponseWriter, r *http.Request) {
@@ -179,7 +180,7 @@ func (s *Server) companionDownloadFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-SaveHub-Mtime", strconv.FormatInt(st.ModTime().Unix(), 10))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+path.Base(rel)+"\"")
-	http.ServeFile(w, r, abs)
+	serveFileMaybeGzip(w, r, abs, st.Size())
 }
 
 func (s *Server) companionUploadFile(w http.ResponseWriter, r *http.Request) {
@@ -203,7 +204,7 @@ func (s *Server) companionUploadFile(w http.ResponseWriter, r *http.Request) {
 		mtime = v
 	}
 	const maxUpload = 64 << 20
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxUpload))
+	data, err := requestBody(w, r, maxUpload)
 	if err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {

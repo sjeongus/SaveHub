@@ -1,6 +1,7 @@
 package dev.savehub.companion.ui.screens
 
 import android.os.Build
+import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -21,7 +22,9 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Sync
@@ -55,6 +58,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import dev.savehub.companion.data.BackgroundSyncSettings
 import dev.savehub.companion.BuildConfig
 import dev.savehub.companion.core.SyncMode
 import dev.savehub.companion.core.SyncthingProtocol
@@ -80,7 +85,15 @@ fun SettingsScreen(
     onDynamicColorChange: (Boolean) -> Unit,
     onSendReport: () -> Unit,
     onShowMessage: (String) -> Unit,
+    onBackgroundSettingsChange: (BackgroundSyncSettings) -> Unit = {},
+    onRequestUnrestricted: () -> Unit = {},
+    onRefreshRestriction: () -> Unit = {},
 ) {
+    // Coming back from the battery settings screen: re-check the exemption.
+    LifecycleResumeEffect(Unit) {
+        onRefreshRestriction()
+        onPauseOrDispose {}
+    }
     val context = LocalContext.current
     var showApiKey by rememberSaveable { mutableStateOf(false) }
     var showGuide by rememberSaveable { mutableStateOf(false) }
@@ -247,6 +260,17 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+        }
+
+        // Background Sync Card (Direct Sync only; Syncthing syncs on its own)
+        if (state.effectiveSyncMode == SyncMode.DIRECT) {
+            item {
+                BackgroundSyncCard(
+                    state = state,
+                    onChange = onBackgroundSettingsChange,
+                    onRequestUnrestricted = onRequestUnrestricted,
+                )
             }
         }
 
@@ -567,5 +591,137 @@ fun SettingsScreen(
                 }
             },
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun BackgroundSyncCard(
+    state: CompanionUiState,
+    onChange: (BackgroundSyncSettings) -> Unit,
+    onRequestUnrestricted: () -> Unit,
+) {
+    val bg = state.prefs.background
+    val last = state.prefs.lastBackgroundRun
+    Card(
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Outlined.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text("Background sync", style = MaterialTheme.typography.titleMedium)
+                }
+                Switch(checked = bg.enabled, onCheckedChange = { onChange(bg.copy(enabled = it)) })
+            }
+
+            Text(
+                text = if (bg.enabled) {
+                    "Saves sync on their own while you play. SaveHub waits for a network connection and stays idle without one, and checks cost almost no data when nothing changed."
+                } else {
+                    "Saves only sync when you tap Sync."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            AnimatedVisibility(visible = bg.enabled) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Check SaveHub every", style = MaterialTheme.typography.titleSmall)
+                    ConnectedToggleRow(
+                        options = BackgroundSyncSettings.INTERVALS,
+                        selected = bg.intervalMinutes.takeIf { it in BackgroundSyncSettings.INTERVALS } ?: 30,
+                        labelOf = { if (it < 60) "$it min" else "${it / 60} hr" },
+                        onSelect = { onChange(bg.copy(intervalMinutes = it)) },
+                    )
+
+                    SettingSwitch(
+                        title = "Sync right after you save",
+                        body = "Starts a sync about 30 seconds after a save changes, so other devices get it before the next check.",
+                        checked = bg.onSaveChange,
+                        onChange = { onChange(bg.copy(onSaveChange = it)) },
+                    )
+                    SettingSwitch(
+                        title = "Only on Wi-Fi",
+                        body = "Never use mobile data. Syncs wait until you're on Wi-Fi or another unmetered network.",
+                        checked = bg.wifiOnly,
+                        onChange = { onChange(bg.copy(wifiOnly = it)) },
+                    )
+
+                    Text(
+                        text = when {
+                            last.atMs == 0L -> "No background sync yet."
+                            else -> "Last background sync " +
+                                DateUtils.getRelativeTimeSpanString(last.atMs, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS) +
+                                ": " + last.summary
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (last.ok) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                    )
+
+                    if (!state.backgroundUnrestricted) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("Android may delay syncs", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = "If you rarely open this app, Android can hold background syncs back for hours. Letting SaveHub run unrestricted keeps them on schedule; it still only runs at the times above.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                FilledTonalButton(onClick = onRequestUnrestricted, shapes = ButtonDefaults.shapes()) {
+                                    Icon(Icons.Outlined.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Keep syncs on time")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitch(
+    title: String,
+    body: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }

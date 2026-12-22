@@ -5,6 +5,8 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dev.savehub.companion.core.SyncMode
@@ -30,10 +32,32 @@ data class CompanionPreferences(
     val directSyncBaseline: Map<String, String> = emptyMap(),
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val dynamicColor: Boolean = false,
+    val background: BackgroundSyncSettings = BackgroundSyncSettings(),
+    val lastBackgroundRun: BackgroundRunStatus = BackgroundRunStatus(),
 ) {
     val isPaired: Boolean get() = token.isNotBlank() && hubUrl.isNotBlank()
     val hasSyncthingKey: Boolean get() = syncthingApiKey.isNotBlank()
 }
+
+/** How Direct Sync runs on its own. */
+data class BackgroundSyncSettings(
+    val enabled: Boolean = true,
+    val intervalMinutes: Int = 30,
+    val wifiOnly: Boolean = false,
+    /** Also run shortly after files change on storage. */
+    val onSaveChange: Boolean = true,
+) {
+    companion object {
+        val INTERVALS = listOf(15, 30, 60, 180)
+    }
+}
+
+/** The last background run, shown in Settings. atMs = 0 means never. */
+data class BackgroundRunStatus(
+    val atMs: Long = 0L,
+    val ok: Boolean = true,
+    val summary: String = "",
+)
 
 class PreferencesStore(private val context: Context) {
     private object Keys {
@@ -50,6 +74,13 @@ class PreferencesStore(private val context: Context) {
         val DIRECT_SYNC_BASELINE = stringPreferencesKey("direct_sync_baseline_json")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        val BG_ENABLED = booleanPreferencesKey("bg_enabled")
+        val BG_INTERVAL = intPreferencesKey("bg_interval_min")
+        val BG_WIFI_ONLY = booleanPreferencesKey("bg_wifi_only")
+        val BG_ON_SAVE = booleanPreferencesKey("bg_on_save")
+        val BG_LAST_AT = longPreferencesKey("bg_last_at")
+        val BG_LAST_OK = booleanPreferencesKey("bg_last_ok")
+        val BG_LAST_SUMMARY = stringPreferencesKey("bg_last_summary")
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -74,6 +105,17 @@ class PreferencesStore(private val context: Context) {
             directSyncBaseline = decodeMap(prefs[Keys.DIRECT_SYNC_BASELINE]),
             themeMode = ThemeMode.fromWire(prefs[Keys.THEME_MODE]),
             dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: false,
+            background = BackgroundSyncSettings(
+                enabled = prefs[Keys.BG_ENABLED] ?: true,
+                intervalMinutes = (prefs[Keys.BG_INTERVAL] ?: 30).coerceAtLeast(15),
+                wifiOnly = prefs[Keys.BG_WIFI_ONLY] ?: false,
+                onSaveChange = prefs[Keys.BG_ON_SAVE] ?: true,
+            ),
+            lastBackgroundRun = BackgroundRunStatus(
+                atMs = prefs[Keys.BG_LAST_AT] ?: 0L,
+                ok = prefs[Keys.BG_LAST_OK] ?: true,
+                summary = prefs[Keys.BG_LAST_SUMMARY].orEmpty(),
+            ),
         )
     }
 
@@ -92,6 +134,8 @@ class PreferencesStore(private val context: Context) {
             prefs.remove(Keys.DEVICE_ID)
             prefs.remove(Keys.DEVICE_NAME)
             prefs.remove(Keys.DIRECT_SYNC_BASELINE)
+            prefs.remove(Keys.BG_LAST_AT)
+            prefs.remove(Keys.BG_LAST_SUMMARY)
         }
     }
 
@@ -142,6 +186,23 @@ class PreferencesStore(private val context: Context) {
     suspend fun saveDirectSyncBaseline(baseline: Map<String, String>) {
         context.dataStore.edit { prefs ->
             prefs[Keys.DIRECT_SYNC_BASELINE] = json.encodeToString(baseline)
+        }
+    }
+
+    suspend fun saveBackgroundSettings(settings: BackgroundSyncSettings) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.BG_ENABLED] = settings.enabled
+            prefs[Keys.BG_INTERVAL] = settings.intervalMinutes
+            prefs[Keys.BG_WIFI_ONLY] = settings.wifiOnly
+            prefs[Keys.BG_ON_SAVE] = settings.onSaveChange
+        }
+    }
+
+    suspend fun saveBackgroundRun(status: BackgroundRunStatus) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.BG_LAST_AT] = status.atMs
+            prefs[Keys.BG_LAST_OK] = status.ok
+            prefs[Keys.BG_LAST_SUMMARY] = status.summary
         }
     }
 

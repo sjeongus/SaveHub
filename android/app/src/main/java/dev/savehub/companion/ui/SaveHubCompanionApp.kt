@@ -159,6 +159,9 @@ fun SaveHubCompanionApp(
                                 onDynamicColorChange = viewModel::setDynamicColor,
                                 onSendReport = viewModel::sendReportNow,
                                 onShowMessage = viewModel::postMessage,
+                                onBackgroundSettingsChange = viewModel::setBackgroundSettings,
+                                onRequestUnrestricted = viewModel::requestUnrestrictedBackground,
+                                onRefreshRestriction = viewModel::refreshBackgroundRestriction,
                             )
                         }
                     }
