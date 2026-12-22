@@ -1,21 +1,38 @@
 # Builds the SaveHub image for amd64 + arm64 and publishes it to GitHub
-# Container Registry.
-#   main branch  -> latest (and sha-<commit>)
-#   tag v1.2.3   -> 1.2.3, 1.2 and stable (never latest, so the two can't race)
+# Container Registry as :latest (and sha-<commit>) for every push to main
+# that touches the server. Versioned images (:1.2.3, :1.2, :stable) come from
+# release.yml when VERSION is bumped, so the two never publish the same tag.
 name: docker
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    paths:
+      - "cmd/savehub/**"
+      - "internal/**"
+      - "web/**"
+      - "go.mod"
+      - "go.sum"
+      - "Dockerfile"
+      - "VERSION"
+      - ".github/workflows/docker.yml"
   pull_request:
+    paths:
+      - "cmd/savehub/**"
+      - "internal/**"
+      - "web/**"
+      - "go.mod"
+      - "go.sum"
+      - "Dockerfile"
+      - "VERSION"
+      - ".github/workflows/docker.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
   packages: write
 
-# One build per branch/tag at a time; a newer push to main supersedes an older one.
+# One build per branch at a time; a newer push to main supersedes an older one.
 concurrency:
   group: docker-${{ github.ref }}
   cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
@@ -36,6 +53,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Development builds report e.g. 0.2.0-dev.abc1234.
+      - id: version
+        run: echo "v=$(tr -d ' \r\n' < VERSION)-dev.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
       - id: meta
         uses: docker/metadata-action@v5
         with:
@@ -44,9 +65,6 @@ jobs:
             latest=false
           tags: |
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
-            type=raw,value=stable,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
             type=sha,format=short
 
       - uses: docker/build-push-action@v6
@@ -56,6 +74,6 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: VERSION=${{ github.ref_name }}
+          build-args: VERSION=${{ steps.version.outputs.v }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

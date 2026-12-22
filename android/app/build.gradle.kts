@@ -19,8 +19,9 @@ android {
         applicationId = "dev.savehub.companion"
         minSdk = 26
         targetSdk = 36
-        // Release builds pass -PsavehubVersion=1.2.3 (from the git tag).
-        val v = (project.findProperty("savehubVersion") as String?)?.removePrefix("v") ?: "0.1.0"
+        // The app's version lives in android/VERSION; -PsavehubVersion overrides it.
+        val v = ((project.findProperty("savehubVersion") as String?)
+            ?: rootProject.file("VERSION").readText()).trim().removePrefix("v")
         val parts = v.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 } + listOf(0, 0, 0)
         versionCode = maxOf(1, parts[0] * 10000 + parts[1] * 100 + parts[2])
         versionName = v

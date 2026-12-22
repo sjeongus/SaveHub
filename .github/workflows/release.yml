@@ -1,6 +1,14 @@
-# Pushing a tag like v1.2.3 builds the Android app and the Windows installer
-# and publishes them as a GitHub Release with notes. (The Docker image for the
-# same tag is built by docker.yml.)
+# Releases each part of SaveHub on its own semver version:
+#
+#   Part     Version file                Tag              Publishes
+#   server   VERSION                     server/v1.2.3    Docker image :1.2.3, :1.2 and :stable
+#   android  android/VERSION             android/v1.2.3   SaveHub-Android-1.2.3.apk
+#   windows  packaging/windows/VERSION   windows/v1.2.3   SaveHub-Windows-Setup-1.2.3.exe
+#
+# To release, bump a version file and push to main. Only parts whose version
+# isn't tagged yet are built; the rest are skipped. A push that changes a
+# part without bumping its version gets a warning in the run summary. The
+# Windows installer bundles the server, so server changes count for it too.
 #
 # Needs these repository secrets for the Android release signing key:
 #   ANDROID_KEYSTORE_BASE64   base64 of android/keystore/savehub-release.jks
@@ -11,26 +19,99 @@ name: release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Existing tag to (re)build, e.g. v0.2.0"
-        required: true
+      rebuild:
+        description: "Also rebuild these already-released parts (comma-separated: server,android,windows)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
+  packages: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 env:
-  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  SYNCTHING_VERSION: v2.2.0
 
 jobs:
-  android:
+  plan:
     runs-on: ubuntu-latest
+    outputs:
+      server: ${{ steps.plan.outputs.server }}
+      server_version: ${{ steps.plan.outputs.server_version }}
+      server_prev: ${{ steps.plan.outputs.server_prev }}
+      android: ${{ steps.plan.outputs.android }}
+      android_version: ${{ steps.plan.outputs.android_version }}
+      android_prev: ${{ steps.plan.outputs.android_prev }}
+      windows: ${{ steps.plan.outputs.windows }}
+      windows_version: ${{ steps.plan.outputs.windows_version }}
+      windows_prev: ${{ steps.plan.outputs.windows_prev }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
+          fetch-depth: 0
+      - id: plan
+        env:
+          REBUILD: ${{ github.event.inputs.rebuild }}
+        run: bash .github/scripts/release-plan.sh
+
+  server:
+    needs: plan
+    if: needs.plan.outputs.server == 'true'
+    runs-on: ubuntu-latest
+    env:
+      V: ${{ needs.plan.outputs.server_version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go test ./...
+      - name: Image tags
+        id: tags
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/savehub"
+          tags="$image:$V"
+          case "$V" in
+            *-*) ;;
+            *) tags="$tags,$image:${V%.*},$image:stable" ;;
+          esac
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.version=${{ env.V }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          build-args: VERSION=${{ env.V }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  android:
+    needs: plan
+    if: needs.plan.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    env:
+      V: ${{ needs.plan.outputs.android_version }}
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -59,22 +140,25 @@ jobs:
           } > android/keystore.properties
       - name: Build
         working-directory: android
-        run: ./gradlew --no-daemon :core:test :app:assembleRelease -PsavehubVersion=${TAG#v}
+        run: ./gradlew --no-daemon :core:test :app:assembleRelease -PsavehubVersion="$V"
       - name: Rename
         run: |
           mkdir -p dist
-          cp android/app/build/outputs/apk/release/app-release.apk "dist/SaveHub-Android-${TAG#v}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/SaveHub-Android-$V.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: android
           path: dist/*.apk
 
   windows:
+    needs: plan
+    if: needs.plan.outputs.windows == 'true'
     runs-on: windows-latest
+    env:
+      V: ${{ needs.plan.outputs.windows_version }}
+      SV: ${{ needs.plan.outputs.server_version }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.TAG }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -93,65 +177,43 @@ jobs:
         run: go test ./...
       - name: Build installer
         shell: pwsh
-        run: ./packaging/windows/build.ps1 -Version "$env:TAG"
+        run: ./packaging/windows/build.ps1 -Version "$env:V" -ServerVersion "$env:SV" -SyncthingVersion "$env:SYNCTHING_VERSION"
       - name: Rename
         shell: pwsh
         run: |
-          $v = $env:TAG -replace '^v', ''
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item "packaging/windows/out/SaveHub-Setup-$v.exe" "dist/SaveHub-Windows-Setup-$v.exe"
+          Copy-Item "packaging/windows/out/SaveHub-Setup-$env:V.exe" "dist/SaveHub-Windows-Setup-$env:V.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: windows
           path: dist/*.exe
 
-  release:
-    needs: [android, windows]
+  publish:
+    needs: [plan, server, android, windows]
+    # Runs when something was released and nothing failed (skipped parts are fine).
+    if: >-
+      !cancelled() && !failure() &&
+      (needs.plan.outputs.server == 'true' || needs.plan.outputs.android == 'true' || needs.plan.outputs.windows == 'true')
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SERVER_VERSION: ${{ needs.plan.outputs.server_version }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
           fetch-depth: 0
       - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.android == 'true' || needs.plan.outputs.windows == 'true'
         with:
           path: dist
           merge-multiple: true
-      - name: Release notes
-        run: |
-          V=${TAG#v}
-          PREV=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
-          RANGE=${PREV:+$PREV..}$TAG
-          {
-            echo "## Downloads"
-            echo
-            echo "| File | What it is |"
-            echo "| --- | --- |"
-            echo "| \`SaveHub-Windows-Setup-$V.exe\` | SaveHub for Windows. Installs SaveHub and (optionally) Syncthing, then opens the setup guide. |"
-            echo "| \`SaveHub-Android-$V.apk\` | The SaveHub app for Android handhelds and phones: pairs with SaveHub and syncs saves, with or without Syncthing. |"
-            echo "| Docker | \`ghcr.io/${{ github.repository_owner }}/savehub:$V\` (or \`:stable\` for the newest release; \`:latest\` follows ongoing development) for a NAS or server. |"
-            echo
-            echo "Windows may show \"Windows protected your PC\" for a new download: choose **More info → Run anyway**."
-            echo
-            echo "## Changes"
-            echo
-            git log --no-merges --pretty='- %s' "$RANGE"
-            if [ -n "$PREV" ]; then
-              echo
-              echo "**Full changelog:** https://github.com/${{ github.repository }}/compare/$PREV...$TAG"
-            fi
-          } > notes.md
-          cat notes.md
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          V=${TAG#v}
-          PRE=""
-          case "$V" in *-*) PRE="--prerelease" ;; esac
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "SaveHub $V" --notes-file notes.md
-            gh release upload "$TAG" dist/* --clobber
-          else
-            gh release create "$TAG" dist/* --title "SaveHub $V" --notes-file notes.md $PRE --verify-tag
-          fi
+      - name: Server release
+        if: needs.plan.outputs.server == 'true'
+        run: bash .github/scripts/release-publish.sh server "${{ needs.plan.outputs.server_version }}" "${{ needs.plan.outputs.server_prev }}"
+      - name: Android release
+        if: needs.plan.outputs.android == 'true'
+        run: bash .github/scripts/release-publish.sh android "${{ needs.plan.outputs.android_version }}" "${{ needs.plan.outputs.android_prev }}" dist/*.apk
+      # Last, so the Windows release is the one GitHub marks Latest.
+      - name: Windows release
+        if: needs.plan.outputs.windows == 'true'
+        run: bash .github/scripts/release-publish.sh windows "${{ needs.plan.outputs.windows_version }}" "${{ needs.plan.outputs.windows_prev }}" dist/*.exe

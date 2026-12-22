@@ -23,7 +23,7 @@ You need SaveHub running in **one** place. Pick whichever fits:
 
 | Where | How |
 | --- | --- |
-| **Windows** | Download `SaveHub-Windows-Setup-<version>.exe` from [Releases](https://github.com/sjeongus/SaveHub/releases) and run it. It installs SaveHub and, unless you already have Syncthing, a copy of Syncthing that SaveHub runs for you. SaveHub then sits in the system tray and opens its setup guide in your browser. No admin rights needed. |
+| **Windows** | Download `SaveHub-Windows-Setup-<version>.exe` from [Releases](https://github.com/sjeongus/SaveHub/releases) and run it. It installs SaveHub and, unless you already have Syncthing, a copy of Syncthing that SaveHub runs for you. SaveHub then sits in the system tray and opens its setup guide in your browser. No admin rights needed. To update, run a newer installer: it closes SaveHub, keeps your settings and saves, and starts it again. |
 | **NAS or server (Docker)** | Use `ghcr.io/sjeongus/savehub:stable` (latest release) or `:latest` (ongoing development) with the included `docker-compose.yml`. See [Docker](#docker) below. |
 
 Then open SaveHub in a browser (`http://localhost:8080` on Windows, `http://<nas>:8080` for Docker) and follow **Setup**.
@@ -302,10 +302,34 @@ The Android companion (`android/`) runs on Android handhelds (Android 8+ through
    - **Syncthing-Fork:** Grant **Allow management of all files** in Android App Settings (required on Android 15/16 for `/storage/emulated/0/...`), copy the API Key from **Settings → Web GUI** into the companion app's **Settings** tab (Auto protocol handles Syncthing-Fork's local self-signed HTTPS automatically), review folder paths in **Folders**, and tap **Apply changes**. When migrating off a shared folder, the companion leaves the old Syncthing folder config first and attaches the new folder at the exact same storage directory without deleting any files.
    - **Direct Sync:** Switch to **Direct Sync** (or let the companion select it automatically when Syncthing-Fork isn't installed), tap **Grant access** on each suggested save folder in **Folders** using Android's folder picker, and tap **Sync now**.
 
+**Direct Sync in the background.** Once folders are granted, Direct Sync also runs on its own (**Settings → Background sync**):
+
+- **Schedule:** every 15 minutes to 3 hours, plus about 30 seconds after a save changes on storage.
+- **Constraints:** it runs only with a network connection (optionally Wi-Fi only), and not on low battery or low storage. It runs through Android's job scheduler, so it respects Doze and app standby. With no network it doesn't start at all.
+- **Cost when idle:** close to nothing.
+  - Files are re-hashed only when their size or modified time changes.
+  - The plan and file list are fetched with ETags (an unchanged check is a bodiless `304`).
+  - Transfers are gzipped.
+  - A save-changed check reads only the local disk unless a save actually changed.
+- **Safety:** files modified in the last 20 seconds wait for the next run, in case an emulator is still writing them. Downloads are written to a staging file and renamed into place.
+- **Delays:** if you rarely open the app, Android may delay background work. **Keep syncs on time** asks Android to exempt SaveHub from battery optimization.
+
 ```sh
 cd android
 ./gradlew :core:test :app:assembleDebug
 ```
+
+## Versions and releases
+
+SaveHub's parts are versioned and released separately, with [semver](https://semver.org):
+
+| Part | Version file | Release |
+| --- | --- | --- |
+| Server | `VERSION` | Docker `:<version>`, `:<major>.<minor>`, `:stable`; tag `server/v<version>` |
+| Android app | `android/VERSION` | `SaveHub-Android-<version>.apk`; tag `android/v<version>` |
+| Windows installer | `packaging/windows/VERSION` | `SaveHub-Windows-Setup-<version>.exe`, which bundles the server; tag `windows/v<version>` |
+
+To release a part, bump its version file and push to `main`. The [release workflow](.github/workflows/release.yml) builds and publishes only parts whose version isn't released yet. If a part changed without a version bump, the run summary warns about it. Server changes also count as Windows changes, because the installer bundles the server. Every push to `main` that touches the server also publishes the development image `:latest`.
 
 ## Development
 

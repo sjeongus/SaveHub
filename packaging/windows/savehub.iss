@@ -8,9 +8,10 @@
   #define SyncthingVersion "unknown"
 #endif
 #define Out "out"
+#define AppGuid "{6B1E3F2A-58C4-4D7B-9E21-5A3C0F9D2B71}"
 
 [Setup]
-AppId={{6B1E3F2A-58C4-4D7B-9E21-5A3C0F9D2B71}
+AppId={#"{" + AppGuid}
 AppName=SaveHub
 AppVersion={#Version}
 AppVerName=SaveHub {#Version}
@@ -34,6 +35,8 @@ Compression=lzma2/max
 SolidCompression=yes
 CloseApplications=force
 RestartApplications=no
+VersionInfoVersion={#Copy(Version, 1, Pos("-", Version + "-") - 1)}
+VersionInfoProductVersion={#Version}
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -64,10 +67,14 @@ Name: "{autoprograms}\SaveHub"; Filename: "{app}\SaveHub.exe"; IconFilename: "{a
 Name: "{autodesktop}\SaveHub"; Filename: "{app}\SaveHub.exe"; IconFilename: "{app}\savehub.ico"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SaveHub"; ValueData: """{app}\SaveHub.exe"""; Flags: uninsdeletevalue; Tasks: autostart
+; On an update, only refresh the startup entry if it's still there, so turning
+; it off in the tray menu sticks.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SaveHub"; ValueData: """{app}\SaveHub.exe"""; Flags: uninsdeletevalue; Tasks: autostart; Check: KeepAutostart
 
 [Run]
-Filename: "{app}\SaveHub.exe"; Description: "Open SaveHub now"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\SaveHub.exe"; Description: "Open SaveHub now"; Flags: postinstall nowait skipifsilent; Check: not IsUpdate
+; An update starts SaveHub again if it was running, also for silent updates.
+Filename: "{app}\SaveHub.exe"; Flags: nowait; Check: RestartAfterUpdate
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM SaveHub.exe /F"; Flags: runhidden; RunOnceId: "StopSaveHub"
@@ -77,12 +84,84 @@ Type: filesandordirs; Name: "{app}\licenses"
 
 [Code]
 var
+  UpdatePage: TOutputMsgWizardPage;
+  InstalledVersion: String;
+  Updating, Reinstalling, WasRunning: Boolean;
   ModePage: TInputOptionWizardPage;
   FoldersPage: TInputDirWizardPage;
   ConnectPage: TInputQueryWizardPage;
   Upgrade: Boolean;
   FoundURL, FoundKey, CheckedServerPath: String;
   FoldersEdited: Boolean;
+
+const
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppGuid}_is1';
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  TrayMutex = 'Local\SaveHubTray';
+
+// Compares dotted versions numerically (1.10.0 > 1.9.2), ignoring any
+// "-suffix". Returns <0, 0 or >0.
+function CompareVersions(A, B: String): Integer;
+var
+  PA, PB, I: Integer;
+  SA, SB: String;
+begin
+  Result := 0;
+  if Pos('-', A) > 0 then A := Copy(A, 1, Pos('-', A) - 1);
+  if Pos('-', B) > 0 then B := Copy(B, 1, Pos('-', B) - 1);
+  for I := 1 to 4 do
+  begin
+    PA := Pos('.', A);
+    if PA = 0 then begin SA := A; A := ''; end else begin SA := Copy(A, 1, PA - 1); A := Copy(A, PA + 1, MaxInt); end;
+    PB := Pos('.', B);
+    if PB = 0 then begin SB := B; B := ''; end else begin SB := Copy(B, 1, PB - 1); B := Copy(B, PB + 1, MaxInt); end;
+    Result := StrToIntDef(SA, 0) - StrToIntDef(SB, 0);
+    if Result <> 0 then Exit;
+  end;
+end;
+
+function IsUpdate(): Boolean;
+begin
+  Result := Updating or Reinstalling;
+end;
+
+function RestartAfterUpdate(): Boolean;
+begin
+  Result := IsUpdate() and WasRunning;
+end;
+
+function KeepAutostart(): Boolean;
+begin
+  Result := (not IsUpdate()) or RegValueExists(HKCU, RunKey, 'SaveHub');
+end;
+
+// Runs before the wizard: finds an installed SaveHub and decides whether
+// this is a new install, an update, a reinstall or a downgrade.
+function InitializeSetup(): Boolean;
+var
+  C: Integer;
+begin
+  Result := True;
+  InstalledVersion := '';
+  if not RegQueryStringValue(HKCU, UninstallKey, 'DisplayVersion', InstalledVersion) then
+    Exit;
+  C := CompareVersions('{#Version}', InstalledVersion);
+  if C > 0 then
+    Updating := True
+  else if C = 0 then
+    Reinstalling := True
+  else
+  begin
+    Log('Installed SaveHub ' + InstalledVersion + ' is newer than {#Version}');
+    if WizardSilent() then
+      Result := Pos('/ALLOWDOWNGRADE', Uppercase(GetCmdTail())) > 0
+    else
+      Result := MsgBox('SaveHub ' + InstalledVersion + ' is installed, which is newer than this installer ({#Version}).' + #13#10#13#10 +
+        'Installing an older version can break SaveHub if the newer one already updated its data. Your saves are kept either way.' + #13#10#13#10 +
+        'Install {#Version} anyway?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+    Reinstalling := Result;
+  end;
+end;
 
 function SettingsFile(): String;
 begin
@@ -137,7 +216,22 @@ end;
 
 procedure InitializeWizard();
 begin
-  Upgrade := FileExists(SettingsFile());
+  if Updating then
+    UpdatePage := CreateOutputMsgPage(wpWelcome,
+      'Update SaveHub',
+      'SaveHub ' + InstalledVersion + ' is installed on this PC.',
+      'This updates SaveHub from ' + InstalledVersion + ' to {#Version}.' + #13#10#13#10 +
+      'Your settings, save library, devices and Syncthing setup stay as they are.' + #13#10#13#10 +
+      'SaveHub closes for a moment during the update and starts again when it''s done. Syncing picks up where it left off.')
+  else if Reinstalling then
+    UpdatePage := CreateOutputMsgPage(wpWelcome,
+      'Reinstall SaveHub',
+      'SaveHub ' + InstalledVersion + ' is installed on this PC.',
+      'This reinstalls SaveHub {#Version}, which repairs missing or damaged program files.' + #13#10#13#10 +
+      'Your settings, save library, devices and Syncthing setup stay as they are.');
+
+  // An update or a reinstall over kept data keeps the existing settings.
+  Upgrade := IsUpdate() or FileExists(SettingsFile());
 #ifdef ForceFresh
   Upgrade := False;
 #endif
@@ -185,6 +279,24 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
+  if IsUpdate() and (UpdatePage <> nil) and (CurPageID = UpdatePage.ID) then
+  begin
+    if Updating then
+      WizardForm.NextButton.Caption := '&Update'
+    else
+      WizardForm.NextButton.Caption := '&Reinstall';
+  end;
+  if IsUpdate() and (CurPageID = wpFinished) then
+  begin
+    if Updating then
+      WizardForm.FinishedHeadingLabel.Caption := 'SaveHub is up to date'
+    else
+      WizardForm.FinishedHeadingLabel.Caption := 'SaveHub is reinstalled';
+    if WasRunning then
+      WizardForm.FinishedLabel.Caption := 'SaveHub {#Version} is installed and running again in the system tray.'
+    else
+      WizardForm.FinishedLabel.Caption := 'SaveHub {#Version} is installed. Start it from the Start menu when you want to sync.';
+  end;
   // Default the save folders into the install folder, following any change to it.
   if (CurPageID = FoldersPage.ID) and not FoldersEdited then
   begin
@@ -196,8 +308,11 @@ end;
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := False;
+  // An update goes straight from its summary page to installing.
+  if IsUpdate() and ((PageID = wpSelectDir) or (PageID = wpSelectTasks) or (PageID = wpReady)) then
+    Result := True
   // Updating an existing install keeps its settings.
-  if Upgrade and ((PageID = ModePage.ID) or (PageID = FoldersPage.ID) or (PageID = ConnectPage.ID)) then
+  else if Upgrade and ((PageID = ModePage.ID) or (PageID = FoldersPage.ID) or (PageID = ConnectPage.ID)) then
     Result := True
   else if PageID = ConnectPage.ID then
     Result := ModePage.SelectedValueIndex = 0;
@@ -268,12 +383,29 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  ResultCode: Integer;
+  ResultCode, I: Integer;
 begin
-  // Stop a running SaveHub (its Syncthing and server stop with it).
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM SaveHub.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(1000);
   Result := '';
+  WasRunning := CheckForMutexes(TrayMutex);
+  if not WasRunning then
+    Exit;
+  // Ask SaveHub to quit the normal way (like Quit in its tray menu), so it
+  // stops Syncthing and the server cleanly; force it only if it hangs.
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM SaveHub.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  for I := 1 to 40 do
+  begin
+    if not CheckForMutexes(TrayMutex) then
+      Break;
+    Sleep(500);
+  end;
+  if CheckForMutexes(TrayMutex) then
+  begin
+    Log('SaveHub did not quit in time; stopping it');
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM SaveHub.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
+  // The server and Syncthing stop with the tray; give Windows a moment to release their files.
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM savehub-server.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(1000);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

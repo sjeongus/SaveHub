@@ -20,3 +20,4 @@
 /android/keystore/
 /android/keystore.properties
 /packaging/windows/out/
+/cmd/savehub-tray/rsrc_windows_*.syso
