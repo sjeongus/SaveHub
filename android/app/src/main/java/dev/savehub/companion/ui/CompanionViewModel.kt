@@ -644,6 +644,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                 !outcome.succeeded -> outcome.error ?: "Direct sync failed"
                 outcome.conflicts > 0 -> "Synced ${outcome.uploaded} up, ${outcome.downloaded} down (${outcome.conflicts} conflict copy kept)"
                 outcome.uploaded == 0 && outcome.downloaded == 0 && outcome.deferred > 0 -> "A save is still being written; try again in a moment"
+                outcome.uploaded == 0 && outcome.downloaded == 0 && outcome.waitingForChoice > 0 -> "Choose which version to keep in SaveHub"
                 outcome.uploaded == 0 && outcome.downloaded == 0 -> "Everything already up to date"
                 else -> "Synced ${outcome.uploaded} up, ${outcome.downloaded} down"
             }

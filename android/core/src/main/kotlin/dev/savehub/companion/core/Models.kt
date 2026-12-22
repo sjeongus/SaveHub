@@ -116,6 +116,8 @@ data class RemoteSyncFile(
     val sha256: String,
     val size: Long,
     val mtime: Long = 0,
+    /** Hashes of versions waiting for a choice in SaveHub. Null from hubs too old to say. */
+    val conflicts: List<String>? = null,
 )
 
 @Serializable

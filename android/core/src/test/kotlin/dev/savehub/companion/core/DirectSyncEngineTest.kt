@@ -90,6 +90,9 @@ class DirectSyncEngineTest {
         File(hubDir, "saves/mGBA/HubOnly.srm").apply { parentFile.mkdirs(); writeBytes(hubOnlyBytes) }
 
         var conflictDetected = false
+        var conflictUploads = 0
+        val waiting = mutableMapOf<String, String>()
+        var reportsConflicts = false
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { ex ->
             val path = ex.requestURI.path
@@ -114,7 +117,7 @@ class DirectSyncEngineTest {
                         val rel = f.relativeTo(hubDir).path.replace('\\', '/')
                         val bytes = f.readBytes()
                         val sha = DirectSyncPaths.sha256Hex(bytes)
-                        """{"rel_path":"$rel","sha256":"$sha","size":${bytes.size},"mtime":${f.lastModified() / 1000L}}"""
+                        """{"rel_path":"$rel","sha256":"$sha","size":${bytes.size},"mtime":${f.lastModified() / 1000L}${if (reportsConflicts) ""","conflicts":[${waiting[rel]?.let { "\"$it\"" }.orEmpty()}]""" else ""}}"""
                     }.toList()
                     reply(200, """{"device_id":"rp5","files":[${items.joinToString(",")}]}""")
                 }
@@ -137,6 +140,8 @@ class DirectSyncEngineTest {
                         val existingSha = DirectSyncPaths.sha256Hex(target.readBytes())
                         if (existingSha != sha && !existingSha.equals(base, ignoreCase = true)) {
                             conflictDetected = true
+                            conflictUploads++
+                            waiting[rel] = sha
                             val confRel = "$rel.sync-conflict-20261218-010203-ANDROID"
                             File(hubDir, confRel).writeBytes(bodyBytes)
                             reply(409, """{"ok":false,"conflict":true,"rel_path":"$rel","conflict_path":"$confRel","sha256":"$sha","hub_sha256":"$existingSha","outcome":"conflict_copy"}""")
@@ -194,6 +199,39 @@ class DirectSyncEngineTest {
             assertTrue(conflictDetected)
             assertTrue(File(hubDir, "saves/mGBA/HubOnly.srm").readBytes().contentEquals(hubDiverged))
             assertTrue(File(deviceDir, "saves/mGBA/HubOnly.srm").readBytes().contentEquals(deviceDiverged))
+
+            // An older hub can't say when it's settled, so the phone's save is never replaced.
+            val old = DirectSyncEngine.sync(baseUrl, "tok", client, store, out4.updatedBaseline)
+            assertEquals(1, old.conflicts)
+            assertEquals(0, old.downloaded)
+
+            // A hub that can: the version is sent once, then left alone while it waits.
+            waiting.clear()
+            reportsConflicts = true
+            conflictUploads = 0
+            var last = DirectSyncEngine.sync(baseUrl, "tok", client, store, old.updatedBaseline)
+            assertEquals(1, last.conflicts)
+            repeat(2) {
+                last = DirectSyncEngine.sync(baseUrl, "tok", client, store, last.updatedBaseline)
+                assertEquals(1, last.waitingForChoice)
+                assertEquals(0, last.downloaded)
+            }
+            assertEquals(1, conflictUploads)
+            assertTrue(DirectSyncEngine.localUnchanged(store.listFiles().filter { it.size > 0 }, last.updatedBaseline))
+            assertTrue(File(deviceDir, "saves/mGBA/HubOnly.srm").readBytes().contentEquals(deviceDiverged))
+
+            // Playing on meanwhile sends the newer version too.
+            val playedOn = "DEVICE-PLAYED-ON".toByteArray()
+            File(deviceDir, "saves/mGBA/HubOnly.srm").writeBytes(playedOn)
+            last = DirectSyncEngine.sync(baseUrl, "tok", client, store, last.updatedBaseline)
+            assertEquals(2, conflictUploads)
+
+            // Settled in favour of SaveHub's version: the phone gets it.
+            waiting.clear()
+            last = DirectSyncEngine.sync(baseUrl, "tok", client, store, last.updatedBaseline)
+            assertEquals(1, last.downloaded)
+            assertEquals(0, last.conflicts)
+            assertTrue(File(deviceDir, "saves/mGBA/HubOnly.srm").readBytes().contentEquals(hubDiverged))
         } finally {
             server.stop(0)
         }

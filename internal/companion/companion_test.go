@@ -495,6 +495,15 @@ func TestSyncModeDirectRootsAndFileHelpers(t *testing.T) {
 		t.Fatalf("original file must remain untouched, got %q", origOnDisk)
 	}
 
+	// Sending it again keeps one copy, and the listing says it is waiting.
+	again, err := WriteDirectUpload(root, "retro/saves/mGBA/Emerald.srm", vConf, 1700000200, "deadbeef")
+	if err != nil || !again.Conflict || again.WrittenRel != rConf.WrittenRel {
+		t.Fatalf("expected the same conflict copy, got %+v err=%v", again, err)
+	}
+	if l, err := ListDeviceFiles(root); err != nil || len(l) != 1 || len(l[0].Conflicts) != 1 || l[0].Conflicts[0] != rConf.SHA256 {
+		t.Fatalf("listing should name the waiting version: %+v err=%v", l, err)
+	}
+
 	// Uploading with matching base_sha256 replaces cleanly.
 	v2 := []byte("SAVE-V2")
 	r2, err := WriteDirectUpload(root, "retro/saves/mGBA/Emerald.srm", v2, 1700000200, r1.SHA256)

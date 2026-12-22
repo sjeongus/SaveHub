@@ -424,4 +424,66 @@ func TestCompanionDirectSyncHTTPFlow(t *testing.T) {
 	if err != nil || len(openConfs) != 1 {
 		t.Fatalf("expected 1 open conflict in DB, got %d err=%v", len(openConfs), err)
 	}
+
+	// The listing names the waiting version until it is settled, however often it is sent.
+	waiting := func() []string {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/companion/files", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var l struct {
+			Files []struct {
+				RelPath   string   `json:"rel_path"`
+				Conflicts []string `json:"conflicts"`
+			} `json:"files"`
+		}
+		json.NewDecoder(resp.Body).Decode(&l)
+		for _, f := range l.Files {
+			if f.RelPath == rel {
+				if f.Conflicts == nil {
+					t.Fatal("conflicts must be a list even when empty")
+				}
+				return f.Conflicts
+			}
+		}
+		t.Fatal("save missing from listing")
+		return nil
+	}
+	send := func() {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPut, srv.URL+"/api/companion/file?path="+url.QueryEscape(rel)+"&base_sha256="+up1.SHA256, bytes.NewReader(v3))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("status %d", resp.StatusCode)
+		}
+	}
+	send()
+	if w := waiting(); len(w) != 1 {
+		t.Fatalf("expected one waiting version, got %v", w)
+	}
+	// A repeat left by an older hub goes too.
+	extra := filepath.Join(cfg.DevicesDir, "rp5", "saves", "mGBA", "Pokemon Emerald.sync-conflict-20250101-000000-ANDROID.srm")
+	if err := os.WriteFile(extra, v3, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.ResolveConflict(ctx, openConfs[0].ID, engine.ActionKeepActive); err != nil {
+		t.Fatal(err)
+	}
+	if w := waiting(); len(w) != 0 {
+		t.Fatalf("settled, but still waiting: %v", w)
+	}
+	// Sent once more after the choice: already decided, so it does not wait again.
+	send()
+	if w := waiting(); len(w) != 0 {
+		t.Fatalf("already decided, but waiting: %v", w)
+	}
 }

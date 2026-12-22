@@ -112,6 +112,8 @@ data class DirectSyncPlan(
     val skippedDeletedLocally: List<String>,
     val localCount: Int,
     val remoteCount: Int,
+    /** Saves left alone until a version is chosen in SaveHub. */
+    val waitingForChoice: Int = 0,
 ) {
     val pendingCount: Int get() = toUpload.size + toDownload.size
     val hasChanges: Boolean get() = pendingCount > 0
@@ -135,6 +137,8 @@ data class DirectSyncOutcome(
     val error: String? = null,
     /** Uploads held back because the file was still being written. */
     val deferred: Int = 0,
+    /** Saves left alone until a version is chosen in SaveHub. */
+    val waitingForChoice: Int = 0,
 )
 
 object DirectSyncEngine {
@@ -152,6 +156,7 @@ object DirectSyncEngine {
         val skippedZero = mutableListOf<String>()
         val skippedDeleted = mutableListOf<String>()
         var unchanged = 0
+        var waiting = 0
 
         for (rel in allPaths) {
             val local = localByPath[rel]
@@ -166,6 +171,10 @@ object DirectSyncEngine {
                     when {
                         local.sha256.equals(remote.sha256, ignoreCase = true) -> {
                             unchanged++
+                        }
+                        remote.conflicts?.any { it.equals(local.sha256, ignoreCase = true) } == true -> {
+                            // SaveHub already has this version and is waiting for a choice.
+                            waiting++
                         }
                         base.isNotEmpty() && local.sha256.equals(base, ignoreCase = true) -> {
                             toDownload += DirectDownloadCandidate(remote)
@@ -201,6 +210,7 @@ object DirectSyncEngine {
             skippedDeletedLocally = skippedDeleted,
             localCount = localFiles.size,
             remoteCount = remoteFiles.size,
+            waitingForChoice = waiting,
         )
     }
 
@@ -307,6 +317,12 @@ object DirectSyncEngine {
                 )
                 if (res.conflict) {
                     conflicts++
+                    // SaveHub holds this version now. Counting it as synced means it isn't sent
+                    // again, and that SaveHub's version is fetched once the choice is made. A hub
+                    // too old to say when that is would have it fetched right away, so not there.
+                    if (remoteByPath[up.local.relPath]?.conflicts != null) {
+                        newBaseline[up.local.relPath] = res.sha256.ifBlank { DirectSyncPaths.sha256Hex(bytes) }
+                    }
                     logs += "Conflict detected on ${up.local.relPath} (quarantined in SaveHub for review: ${res.conflictPath})"
                 } else {
                     uploaded++
@@ -316,7 +332,9 @@ object DirectSyncEngine {
             }
 
             onProgress(DirectSyncProgress(totalSteps, totalSteps, "Direct sync complete", done = true))
-            if (downloaded == 0 && uploaded == 0 && conflicts == 0 && deferred == 0) {
+            if (syncPlan.waitingForChoice > 0) {
+                logs += "${syncPlan.waitingForChoice} save(s) waiting for you to choose a version in SaveHub"
+            } else if (downloaded == 0 && uploaded == 0 && conflicts == 0 && deferred == 0) {
                 logs += "Everything is already in sync (${syncPlan.unchangedCount} file(s))"
             }
 
@@ -329,6 +347,7 @@ object DirectSyncEngine {
                 updatedBaseline = newBaseline,
                 logs = logs,
                 deferred = deferred,
+                waitingForChoice = syncPlan.waitingForChoice,
             )
         } catch (t: Throwable) {
             failed(t, newBaseline, logs)

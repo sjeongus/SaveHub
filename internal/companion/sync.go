@@ -22,6 +22,11 @@ type SyncFileInfo struct {
 	SHA256  string `json:"sha256"`
 	Size    int64  `json:"size"`
 	Mtime   int64  `json:"mtime"`
+	// Conflicts are the hashes of versions set aside beside this file until
+	// someone chooses. A device holding one of them leaves its copy alone, and
+	// takes the hub's once it is no longer listed. Never null, so clients can
+	// tell a hub that reports them from an older one.
+	Conflicts []string `json:"conflicts"`
 }
 
 // UploadResult describes how WriteDirectUpload stored an incoming file.
@@ -97,6 +102,7 @@ func cachedHash(p string, info fs.FileInfo) (string, int64, error) {
 // ListDeviceFiles walks a device root directory and hashes all non-ignored save files.
 func ListDeviceFiles(root string) ([]SyncFileInfo, error) {
 	out := []SyncFileInfo{}
+	copies := map[string][]string{}
 	if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
 		return out, nil
 	} else if err != nil {
@@ -123,15 +129,17 @@ func ListDeviceFiles(root string) ([]SyncFileInfo, error) {
 		if adapter.IsIgnored(rel) {
 			return nil
 		}
-		if _, isConflict := adapter.StripSyncConflict(rel); isConflict {
-			return nil
-		}
+		orig, isConflict := adapter.StripSyncConflict(rel)
 		info, ierr := d.Info()
 		if ierr != nil {
 			return nil
 		}
 		sha, size, herr := cachedHash(p, info)
 		if herr != nil {
+			return nil
+		}
+		if isConflict {
+			copies[orig] = append(copies[orig], sha)
 			return nil
 		}
 		out = append(out, SyncFileInfo{
@@ -144,6 +152,11 @@ func ListDeviceFiles(root string) ([]SyncFileInfo, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	for i := range out {
+		if out[i].Conflicts = copies[out[i].RelPath]; out[i].Conflicts == nil {
+			out[i].Conflicts = []string{}
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].RelPath < out[j].RelPath })
 	return out, nil
@@ -187,6 +200,15 @@ func WriteDirectUpload(root, rel string, data []byte, mtime int64, baseSHA strin
 	}
 
 	if existingSHA != "" && !strings.EqualFold(strings.TrimSpace(baseSHA), existingSHA) {
+		// Sent before and still waiting: one copy is enough.
+		if same := vault.ConflictCopiesOf(abs, incomingSHA); len(same) > 0 {
+			return UploadResult{
+				WrittenRel: path.Join(path.Dir(clean), filepath.Base(same[0])),
+				SHA256:     incomingSHA,
+				HubSHA256:  existingSHA,
+				Conflict:   true,
+			}, nil
+		}
 		conflictRel, conflictAbs, err := nextConflictPath(root, clean)
 		if err != nil {
 			return UploadResult{}, err

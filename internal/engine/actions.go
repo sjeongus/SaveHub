@@ -235,6 +235,14 @@ func (e *Engine) removeConflictCopy(ctx context.Context, d db.Device, m *adapter
 		return
 	}
 	e.remember(d.ID, c.IncomingPath, nil)
+	// The same version may have been set aside more than once.
+	if orig, ok := adapter.StripSyncConflict(c.IncomingPath); ok {
+		for _, p := range vault.ConflictCopiesOf(filepath.Join(e.DeviceRoot(d), filepath.FromSlash(orig)), vault.HashBytes(data)) {
+			if err := os.Remove(p); err != nil {
+				e.log.Warn("remove repeated conflict copy", "path", p, "err", err)
+			}
+		}
+	}
 	e.log.Info("removed resolved sync-conflict copy", "device", d.ID, "path", c.IncomingPath)
 	e.hintScan(d, c.IncomingPath)
 }

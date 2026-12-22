@@ -296,8 +296,18 @@ func (e *Engine) ingestDepth(ctx context.Context, device, rel string, depth int)
 	switch out {
 	case OutInSync:
 		err = e.markPath(ctx, device, rel, key, fileSHA, sha)
-	case OutSnapshotOnly, OutAlreadyDecided:
+	case OutSnapshotOnly:
 		// nothing beyond the snapshot
+	case OutAlreadyDecided:
+		if mt.ConflictCopy {
+			// Settled before and in history now, so nothing is waiting on this copy.
+			if err := os.Remove(abs); err != nil {
+				e.log.Warn("remove settled conflict copy", "device", device, "path", rel, "err", err)
+			} else {
+				e.remember(device, rel, nil)
+				return out, nil
+			}
+		}
 	case OutFailedValidation:
 		err = e.openConflict(ctx, key, device, sha, expected, db.ReasonFailedValidation, rel, false)
 	case OutConflictCopy:
