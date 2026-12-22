@@ -75,7 +75,7 @@ esac
 
 if gh release view "$tag" >/dev/null 2>&1; then
   gh release edit "$tag" --title "$title" --notes-file notes.md
-  [ $# -gt 0 ] && gh release upload "$tag" "$@" --clobber
+  if [ $# -gt 0 ]; then gh release upload "$tag" "$@" --clobber; fi
 else
   gh release create "$tag" "$@" --target "$GITHUB_SHA" --title "$title" --notes-file notes.md "${flags[@]}"
 fi

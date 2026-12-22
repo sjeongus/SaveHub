@@ -91,6 +91,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v6
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -205,6 +207,8 @@ jobs:
       - uses: actions/download-artifact@v4
         if: needs.plan.outputs.android == 'true' || needs.plan.outputs.windows == 'true'
         with:
+          # Not Docker's build record, which isn't a release file and can fail to download.
+          pattern: "{android,windows}"
           path: dist
           merge-multiple: true
       - name: Server release
