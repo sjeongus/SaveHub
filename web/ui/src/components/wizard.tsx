@@ -86,7 +86,7 @@ export function HubIdCard({ id, name }: { id: string; name?: string }) {
       <div className="rounded-xl bg-white p-2.5">
         <QRCodeSVG value={id} size={132} level="M" />
       </div>
-      <div className="min-w-0 flex-1 space-y-2">
+      <div className="min-w-0 flex-1 basis-48 space-y-2">
         <div className="text-xs uppercase tracking-wide text-muted-foreground">SaveHub's Syncthing ID{name ? ` · ${name}` : ""}</div>
         <CopyText text={id} />
         <div className="text-xs text-muted-foreground">Name it “SaveHub” on the device so it's easy to recognise.</div>

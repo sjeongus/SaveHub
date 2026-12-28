@@ -38,7 +38,7 @@ export default function App() {
             </Route>
           </Routes>
         </BrowserRouter>
-        <Toaster theme="dark" richColors position="bottom-right" toastOptions={{ className: "!rounded-xl" }} />
+        <Toaster theme="dark" richColors position="bottom-right" mobileOffset={{ bottom: "calc(var(--bottom-nav) + 12px)" }} toastOptions={{ className: "!rounded-xl" }} />
       </TooltipProvider>
     </QueryClientProvider>
   );

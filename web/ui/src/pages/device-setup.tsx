@@ -123,7 +123,7 @@ export function DeviceSetupPage() {
         {appsDone && connectDone && gamesDone && active === null && (
           <div className="mt-6 flex flex-wrap items-center gap-4 rounded-2xl border border-success/40 bg-success/10 p-5">
             <PartyPopper className="size-7 text-success" />
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 basis-48">
               <div className="font-semibold">{d.display_name} is set up</div>
               <div className="text-sm text-muted-foreground">Saves now sync automatically. Every version is kept in history, so nothing is ever lost.</div>
             </div>
@@ -189,7 +189,7 @@ function AppsStep({ id, onDone }: { id: string; onDone: () => void }) {
     return (
       <div className="space-y-4">
         <div className="text-sm">What does it run? This decides which apps SaveHub offers and where it looks for saves.</div>
-        <div className={cn("grid gap-3", choices.length > 3 ? "sm:grid-cols-2" : "sm:grid-cols-3")}>
+        <div className={cn("grid grid-cols-1 gap-3", choices.length > 3 ? "sm:grid-cols-2" : "sm:grid-cols-3")}>
           {choices.map((o) => (
             <ChoiceCard
               key={o.os}
@@ -223,7 +223,7 @@ function AppsStep({ id, onDone }: { id: string; onDone: () => void }) {
       {data.suggestion.length > 0 && data.profiles.length === 0 && (
         <div className="rounded-xl border border-primary/40 bg-primary/10 p-3 text-sm">SaveHub already found saves from {data.suggestion.map((p) => data.layouts.find((l) => l.id === p.layout)?.name).join(" and ")} on this device and picked them for you.</div>
       )}
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         {avail.map((l) => (
           <ChoiceCard
             key={l.id}
@@ -302,13 +302,13 @@ function ConnectStep({ id, name, os, onDone }: { id: string; name: string; os: s
     return (
       <div className="space-y-5">
         {os === "android" && (
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <ChoiceCard selected={method === "app"} onClick={() => setMethod("app")} icon={<Smartphone className="size-5" />} title="SaveHub app" hint="Simplest: install the app, enter a code, done. No Syncthing needed." badge={<Badge>Easiest</Badge>} />
             <ChoiceCard selected={method === "syncthing"} onClick={() => setMethod("syncthing")} icon={<Network className="size-5" />} title="Syncthing" hint="Use Syncthing on the device. Best if you already run it." />
           </div>
         )}
         {isSlot(os) && (
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <ChoiceCard selected={method === "app"} onClick={() => setMethod("app")} icon={<Smartphone className="size-5" />} title="Pair slot" hint="SaveHub is built in. Just enter a code." badge={<Badge>Easiest</Badge>} />
             <ChoiceCard selected={method === "syncthing"} onClick={() => setMethod("syncthing")} icon={<Network className="size-5" />} title="Syncthing" hint="Set up Syncthing on the device yourself." />
           </div>
@@ -358,7 +358,7 @@ function ConnectStep({ id, name, os, onDone }: { id: string; name: string; os: s
                 {peers.map((p) => (
                   <div key={p.id} className="flex flex-wrap items-center gap-3 rounded-xl border bg-card/60 px-3 py-2.5">
                     <span className={cn("size-2 rounded-full", p.pending || p.connected ? "bg-success" : "bg-muted-foreground/40")} />
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-1 basis-48">
                       <div className="text-sm font-medium">{p.name || p.id.slice(0, 7)}</div>
                       <div className="text-xs text-muted-foreground">
                         {p.pending ? "Just asked to connect" : p.connected ? "Online" : "Known to Syncthing"}
@@ -478,7 +478,7 @@ function ConnectStep({ id, name, os, onDone }: { id: string; name: string; os: s
       {(os === "android" || isSlot(os)) && !allAccepted && c.folders.length > 0 && (
         <div className="flex flex-wrap items-center gap-3 rounded-xl border border-primary/40 bg-primary/10 p-3 text-sm">
           <Smartphone className="size-5 shrink-0 text-primary" />
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 basis-48">
             <div className="font-medium">Skip the manual steps</div>
             <div className="text-xs text-muted-foreground">{isSlot(os) ? "Pair slot with a code" : `Pair the SaveHub app on ${name}`}: it accepts these folders and sets their paths for you.</div>
           </div>

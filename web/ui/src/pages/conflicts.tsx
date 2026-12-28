@@ -24,7 +24,7 @@ function Side({ title, rev, game, tone }: { title: string; rev?: Revision; game:
   return (
     <div className={cn("flex flex-col rounded-xl border bg-background/40 p-4", tone)}>
       <div className="mb-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">{title}</div>
-      <div className="mb-3 grid aspect-video place-items-center overflow-hidden rounded-lg" style={{ background: `linear-gradient(135deg, ${c}33, ${c}0d)` }}>
+      <div className="mb-3 grid h-32 w-full place-items-center md:aspect-video md:h-auto overflow-hidden rounded-lg" style={{ background: `linear-gradient(135deg, ${c}33, ${c}0d)` }}>
         {rev?.thumb_url ? (
           <img src={rev.thumb_url} className="size-full object-contain [image-rendering:pixelated]" alt="" />
         ) : game.cover_url ? (
@@ -71,10 +71,10 @@ function ConflictCard({ c }: { c: ConflictView }) {
   const r = reasons[c.reason] || { label: c.reason, help: "" };
   const open = c.status === "open";
   return (
-    <motion.div layout initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97 }} className="rounded-2xl border bg-card/70 p-5">
+    <motion.div layout initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97 }} className="rounded-2xl border bg-card/70 p-4 sm:p-5">
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <SystemTile id={c.game.system_id} size={40} />
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-48">
           <Link to={`/games/${encodeURIComponent(c.game_id)}`} className="font-semibold hover:underline">
             {c.game.canonical_stem || c.game_id}
           </Link>
@@ -85,7 +85,7 @@ function ConflictCard({ c }: { c: ConflictView }) {
         <Badge variant={open ? "warning" : "secondary"}>{open ? r.label : c.status.replace("resolved_", "").replace("_", " ")}</Badge>
       </div>
       {r.help && <p className="mb-4 text-sm text-muted-foreground">{r.help}</p>}
-      <div className="grid gap-3 md:grid-cols-[1fr_auto_1fr] md:items-stretch">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_auto_1fr] md:items-stretch">
         <Side title="Current (in vault)" rev={c.active} game={c.game} tone="" />
         <div className="hidden items-center md:flex">
           <ArrowRight className="size-5 text-muted-foreground" />
@@ -93,7 +93,7 @@ function ConflictCard({ c }: { c: ConflictView }) {
         <Side title={`Incoming from ${c.device_name}`} rev={c.incoming} game={c.game} tone="border-primary/40" />
       </div>
       {open && (
-        <div className="mt-4 flex flex-wrap gap-2">
+        <div className="mt-4 flex flex-wrap gap-2 max-sm:[&>button]:grow">
           <Button variant="outline" onClick={() => m.mutate("keep_active")} disabled={!!busy}>
             {busy === "keep_active" ? <Loader2 className="animate-spin" /> : <Undo2 />} Keep current
           </Button>
@@ -103,7 +103,7 @@ function ConflictCard({ c }: { c: ConflictView }) {
           <Button variant="secondary" onClick={() => m.mutate("branch")} disabled={!!busy}>
             {busy === "branch" ? <Loader2 className="animate-spin" /> : <GitBranch />} Keep both
           </Button>
-          <span className="ml-auto self-center text-xs text-muted-foreground">Nothing is deleted: the other version stays in history.</span>
+          <span className="w-full self-center text-xs sm:ml-auto sm:w-auto text-muted-foreground">Nothing is deleted: the other version stays in history.</span>
         </div>
       )}
     </motion.div>

@@ -42,14 +42,14 @@ function Input({ className, ...p }: React.ComponentProps<"input">) {
 function SystemChips({ value, onChange, systems }: { value: string[]; onChange: (v: string[]) => void; systems: DeviceApps["systems"] }) {
   const others = systems.filter((s) => !value.includes(s.id));
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div className="order-last flex w-full flex-wrap items-center gap-1.5 sm:order-none sm:w-auto">
       {value.map((id) => (
-        <span key={id} className="group flex items-center gap-1 rounded-lg py-0.5 pl-0.5 pr-1.5 text-[11px] font-medium text-white" style={{ background: systemColors[id] || "#6366f1" }}>
+        <span key={id} className="group flex items-center gap-0.5 rounded-lg py-0.5 pl-0.5 pr-0.5 text-[11px] font-medium text-white" style={{ background: systemColors[id] || "#6366f1" }}>
           <span className="grid size-5 place-items-center">
             <SystemIcon id={id} className="size-3.5" />
           </span>
           {id.toUpperCase()}
-          <button className="opacity-60 transition hover:opacity-100" onClick={() => onChange(value.filter((x) => x !== id))} title="Remove">
+          <button className="p-1 opacity-60 transition hover:opacity-100" onClick={() => onChange(value.filter((x) => x !== id))} title="Remove">
             <X className="size-3" />
           </button>
         </span>
@@ -88,12 +88,12 @@ function CoreRow({
       <div className="flex flex-wrap items-center gap-2">
         {!layout?.flat && (
           <>
-            <FolderOpen className="size-4 text-muted-foreground" />
+            <FolderOpen className="size-4 shrink-0 text-muted-foreground" />
             <Input
               list={listId}
               value={c.dir}
               placeholder="Core folder, e.g. Gambatte"
-              className="w-44"
+              className="min-w-0 flex-1 sm:w-44 sm:flex-none"
               onChange={(e) => {
                 const dir = e.target.value;
                 const known = data.catalog.find((k) => k.dir.toLowerCase() === dir.toLowerCase());
@@ -124,7 +124,7 @@ function CoreRow({
           )}
         </div>
       </div>
-      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-muted-foreground">
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 break-all font-mono text-[11px] text-muted-foreground">
         <span>saves → {paths.save}</span>
         <span>states → {paths.state}</span>
       </div>
@@ -196,21 +196,21 @@ function ProfileCard({
   const needsFolder = !!p.base && !coveredAt(p.base);
   const rootWouldWork = needsFolder && coveredAt("");
   return (
-    <motion.div layout initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97 }} className="rounded-2xl border bg-card/70 p-5">
+    <motion.div layout initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97 }} className="rounded-2xl border bg-card/70 p-4 sm:p-5">
       <div className="flex flex-wrap items-center gap-3">
-        <div className="grid size-10 place-items-center rounded-xl bg-gradient-to-br from-primary/30 to-cyan-500/20 text-primary">
+        <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-primary/30 to-cyan-500/20 text-primary">
           <AppWindow className="size-5" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 font-semibold">
+          <div className="flex flex-wrap items-center gap-2 font-semibold">
             {layout?.name || p.layout}
             {layout && !layout.available && <Badge variant="warning">Not usually on this OS</Badge>}
           </div>
           <div className="text-xs text-muted-foreground">{layout?.description}</div>
         </div>
-        <label className="flex items-center gap-2 text-xs text-muted-foreground">
+        <label className="order-last flex w-full items-center gap-2 text-xs text-muted-foreground sm:order-none sm:w-auto">
           Subfolder
-          <Input list={`bases-${p.layout}`} value={p.base} placeholder="(device root)" className="w-48" onChange={(e) => onChange({ ...p, base: e.target.value.replace(/^\/+|\/+$/g, "") })} />
+          <Input list={`bases-${p.layout}`} value={p.base} placeholder="(device root)" className="min-w-0 flex-1 sm:w-48 sm:flex-none" onChange={(e) => onChange({ ...p, base: e.target.value.replace(/^\/+|\/+$/g, "") })} />
           <datalist id={`bases-${p.layout}`}>
             {baseOptions.map((b) => (
               <option key={b} value={b} />
@@ -343,7 +343,7 @@ export function AppsEditor({ device }: { device: string }) {
   return (
     <div className="space-y-5 pb-24">
       <div className="flex flex-wrap items-center gap-3 rounded-2xl border bg-card/60 p-4">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-48">
           <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
             Operating system
             {data.companion?.paired && (
@@ -358,7 +358,7 @@ export function AppsEditor({ device }: { device: string }) {
           </div>
         </div>
         <Select
-          className="w-44"
+          className="w-full sm:w-44"
           value={data.os || "unknown"}
           onValueChange={(v) => setOS.mutate(v === "unknown" ? "" : v)}
           options={[{ value: "unknown", label: "Unknown (show all)" }, ...data.oses.map((o) => ({ value: o.id, label: o.name }))]}
@@ -368,7 +368,7 @@ export function AppsEditor({ device }: { device: string }) {
       {companionLayouts.length > 0 && (
         <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="flex flex-wrap items-center gap-3 rounded-2xl border border-primary/40 bg-primary/10 p-4 text-sm">
           <Smartphone className="size-5 shrink-0 text-primary" />
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 basis-48">
             Detected on this handheld: <b>{companionLayouts.map((l) => l.name).join(", ")}</b>. Add it to configure where its saves live.
           </div>
           <div className="flex flex-wrap gap-2">
@@ -394,13 +394,16 @@ export function AppsEditor({ device }: { device: string }) {
 
       {data.staged_profiles && (
         <div className="flex items-center gap-2 rounded-xl border border-warning/40 bg-warning/10 px-4 py-2.5 text-sm text-warning">
-          <Info className="size-4" /> These app settings are staged. They take effect when you press <b>Apply changes</b>.
+          <Info className="size-4 shrink-0" />
+          <span>
+            These app settings are staged. They take effect when you press <b>Apply changes</b>.
+          </span>
         </div>
       )}
       {data.suggestion.length > 0 && JSON.stringify(data.suggestion.map((p) => p.layout + p.base)) !== JSON.stringify(draft.map((p) => p.layout + p.base)) && (
         <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="flex flex-wrap items-center gap-3 rounded-2xl border border-primary/40 bg-primary/10 p-4 text-sm">
           <Sparkles className="size-5 text-primary" />
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 basis-48">
             SaveHub found {data.suggestion.map((p) => data.layouts.find((l) => l.id === p.layout)?.name || p.layout).join(" + ")} in this device's folders.
             <span className="text-muted-foreground"> Review before saving; nothing changes until you do.</span>
           </div>
@@ -462,7 +465,7 @@ export function AppsEditor({ device }: { device: string }) {
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: 80, opacity: 0 }}
             transition={{ type: "spring", stiffness: 380, damping: 32 }}
-            className="fixed inset-x-0 bottom-24 z-40 mx-auto flex w-[min(640px,calc(100%-2rem))] items-center gap-3 rounded-2xl border bg-popover/95 p-3 pl-5 shadow-2xl backdrop-blur"
+            className="fixed inset-x-0 bottom-[calc(var(--bottom-nav)+8rem)] z-40 mx-auto md:bottom-24 flex w-[min(640px,calc(100%-2rem))] items-center gap-3 rounded-2xl border bg-popover/95 p-3 pl-5 shadow-2xl backdrop-blur"
           >
             <span className="text-sm">Edited this device's apps</span>
             <Button

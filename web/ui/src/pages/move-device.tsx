@@ -83,7 +83,7 @@ export function MoveDevicePage() {
 
         <WizardStep n={1} title="Which device is moving?" state={st("pick")} onOpen={() => setOpen("pick")} summary={m?.name}>
           {g.members.every((x) => x.move === "done" && x.id !== memberId) && <div className="text-sm text-muted-foreground">Every device in {g.name} already has its own folders.</div>}
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {g.members.filter((x) => x.move !== "done" || x.id === memberId).map((x) => (
               <ChoiceCard
                 key={x.id}
@@ -111,7 +111,7 @@ export function MoveDevicePage() {
             <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="space-y-4">
               <div className="flex flex-wrap items-center gap-4 rounded-2xl border border-success/40 bg-success/10 p-5">
                 <PartyPopper className="size-7 text-success" />
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 basis-48">
                   <div className="font-semibold">{m.name} has its own folders</div>
                   <div className="text-sm text-muted-foreground">It kept the same apps and games it had in {g.name}. Fine-tune them now, or later from its device page.</div>
                 </div>
@@ -230,7 +230,7 @@ function SwitchStep({ group, m }: { group: string; m: OnboardMember }) {
   return (
     <div className="space-y-5 text-sm">
       {android ? (
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <ChoiceCard selected={method === "app"} onClick={() => setMethod("app")} icon={<Smartphone className="size-5" />} title="With the SaveHub app" hint="The app makes the switch for you, in one tap." badge={<Badge>Easiest</Badge>} />
           <ChoiceCard selected={method === "syncthing"} onClick={() => setMethod("syncthing")} icon={<Network className="size-5" />} title="In Syncthing" hint={`A few taps in Syncthing on ${m.name}.`} />
         </div>

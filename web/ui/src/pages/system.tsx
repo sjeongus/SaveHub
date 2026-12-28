@@ -149,9 +149,9 @@ export function SystemPage() {
         subtitle={`${data?.games.filter((g) => g.on_device).length ?? 0} of ${data?.games.length ?? 0} games on ${dev.data?.device.display_name || "this device"} · via ${apps.map((a) => a.name).join(", ") || "—"}`}
         actions={
           card && (
-            <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card/60 px-3 py-2">
+            <div className="flex w-full flex-wrap items-center gap-3 rounded-xl border bg-card/60 px-3 py-2 sm:w-auto">
               <Segmented
-                className="w-72"
+                className="w-full sm:w-72"
                 value={card.mode}
                 onChange={(m) =>
                   m === "all"
@@ -180,6 +180,7 @@ export function SystemPage() {
               )}
               {apps.length > 1 && (
                 <Select
+                  className="w-full sm:w-auto"
                   value={card.policy.prefer_core || "auto"}
                   onValueChange={(v) => sysMut.mutate({ battery: card.policy.battery, states: card.policy.states, prefer: v === "auto" ? "" : v })}
                   options={[
@@ -200,7 +201,7 @@ export function SystemPage() {
         </div>
       )}
       {isLoading ? (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {[0, 1, 2, 3, 4, 5].map((i) => (
             <Skeleton key={i} className="h-40" />
           ))}
@@ -210,7 +211,7 @@ export function SystemPage() {
           Games appear here as soon as a device saves one, or after <Link to="/setup" className="text-primary">detecting layouts</Link>.
         </EmptyState>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {data?.games.map((g, i) => (
             <GameCard
               key={g.id}

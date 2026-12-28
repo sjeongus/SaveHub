@@ -20,17 +20,17 @@ export function Select({
     <S.Root value={value} onValueChange={onValueChange}>
       <S.Trigger
         className={cn(
-          "inline-flex h-8 items-center justify-between gap-2 rounded-lg border bg-background/60 px-2.5 text-xs outline-none transition hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50",
+          "inline-flex h-8 min-w-0 items-center justify-between gap-2 rounded-lg border bg-background/60 px-2.5 text-xs outline-none transition hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 [&>span:first-child]:truncate",
           className,
         )}
       >
         <S.Value placeholder={placeholder} />
-        <S.Icon>
+        <S.Icon className="shrink-0">
           <ChevronDown className="size-3.5 opacity-60" />
         </S.Icon>
       </S.Trigger>
       <S.Portal>
-        <S.Content position="popper" sideOffset={4} className="z-50 min-w-40 overflow-hidden rounded-xl border bg-popover p-1 shadow-xl data-[state=open]:animate-in data-[state=open]:fade-in-0">
+        <S.Content position="popper" sideOffset={4} className="z-50 max-h-[var(--radix-select-content-available-height)] min-w-40 max-w-[calc(100vw-1rem)] overflow-hidden rounded-xl border bg-popover p-1 shadow-xl data-[state=open]:animate-in data-[state=open]:fade-in-0">
           <S.Viewport>
             {options.map((o) => (
               <S.Item

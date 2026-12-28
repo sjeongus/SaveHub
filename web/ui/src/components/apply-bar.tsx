@@ -30,49 +30,53 @@ export function ApplyBar() {
   });
   const n = data?.length ?? 0;
   return (
-    <AnimatePresence>
-      {n > 0 && (
-        <motion.div
-          initial={{ y: 90, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          exit={{ y: 90, opacity: 0 }}
-          transition={{ type: "spring", stiffness: 360, damping: 30 }}
-          className="fixed inset-x-0 bottom-5 z-50 mx-auto w-[min(720px,calc(100%-2rem))] overflow-hidden rounded-2xl border border-primary/40 bg-popover/95 shadow-2xl shadow-primary/10 backdrop-blur"
-        >
-          <AnimatePresence initial={false}>
-            {open && (
-              <motion.ul initial={{ height: 0 }} animate={{ height: "auto" }} exit={{ height: 0 }} className="max-h-72 overflow-y-auto border-b">
-                {data!.map((p) => (
-                  <li key={p.id} className="flex items-center gap-3 px-5 py-2 text-sm">
-                    <span className="size-1.5 shrink-0 rounded-full bg-warning" />
-                    <span className="min-w-0 flex-1 truncate">
-                      <span className="text-muted-foreground">{p.device_name || p.device_id} · </span>
-                      {p.description}
-                    </span>
-                    <button className="rounded-md p-1 text-muted-foreground transition hover:bg-accent hover:text-foreground" title="Undo this change" onClick={() => discard.mutate(p.id)}>
-                      <X className="size-3.5" />
-                    </button>
-                  </li>
-                ))}
-              </motion.ul>
-            )}
-          </AnimatePresence>
-          {apply.isPending && <Progress className="rounded-none" />}
-          <div className="flex items-center gap-2 p-3 pl-5">
-            <button className="flex items-center gap-2 text-sm" onClick={() => setOpen(!open)}>
-              <span className="grid min-w-6 place-items-center rounded-full bg-warning px-1.5 text-xs font-semibold text-black/80">{n}</span>
-              change{n === 1 ? "" : "s"} waiting to be applied
-              <ChevronUp className={cn("size-4 text-muted-foreground transition", open && "rotate-180")} />
-            </button>
-            <Button variant="ghost" size="sm" className="ml-auto" onClick={() => discard.mutate(undefined)} disabled={apply.isPending}>
-              <Trash2 /> Discard all
-            </Button>
-            <Button size="sm" onClick={() => apply.mutate()} disabled={apply.isPending}>
-              {apply.isPending ? <Loader2 className="animate-spin" /> : <Send />} Apply changes
-            </Button>
-          </div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+    <>
+      {/* keeps the end of the page reachable behind the floating bar */}
+      {n > 0 && <div className="h-28 md:h-16" />}
+      <AnimatePresence>
+        {n > 0 && (
+          <motion.div
+            initial={{ y: 90, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ y: 90, opacity: 0 }}
+            transition={{ type: "spring", stiffness: 360, damping: 30 }}
+            className="fixed inset-x-0 bottom-[calc(var(--bottom-nav)+0.75rem)] z-50 md:bottom-5 mx-auto w-[min(720px,calc(100%-2rem))] overflow-hidden rounded-2xl border border-primary/40 bg-popover/95 shadow-2xl shadow-primary/10 backdrop-blur"
+          >
+            <AnimatePresence initial={false}>
+              {open && (
+                <motion.ul initial={{ height: 0 }} animate={{ height: "auto" }} exit={{ height: 0 }} className="max-h-72 overflow-y-auto border-b">
+                  {data!.map((p) => (
+                    <li key={p.id} className="flex items-center gap-3 px-5 py-2 text-sm">
+                      <span className="size-1.5 shrink-0 rounded-full bg-warning" />
+                      <span className="min-w-0 flex-1 truncate">
+                        <span className="text-muted-foreground">{p.device_name || p.device_id} · </span>
+                        {p.description}
+                      </span>
+                      <button className="rounded-md p-1 text-muted-foreground transition hover:bg-accent hover:text-foreground" title="Undo this change" onClick={() => discard.mutate(p.id)}>
+                        <X className="size-3.5" />
+                      </button>
+                    </li>
+                  ))}
+                </motion.ul>
+              )}
+            </AnimatePresence>
+            {apply.isPending && <Progress className="rounded-none" />}
+            <div className="flex flex-wrap items-center gap-2 p-3 sm:pl-5">
+              <button className="flex w-full items-center gap-2 text-sm sm:w-auto" onClick={() => setOpen(!open)}>
+                <span className="grid min-w-6 place-items-center rounded-full bg-warning px-1.5 text-xs font-semibold text-black/80">{n}</span>
+                change{n === 1 ? "" : "s"} waiting to be applied
+                <ChevronUp className={cn("size-4 text-muted-foreground transition max-sm:ml-auto", open && "rotate-180")} />
+              </button>
+              <Button variant="ghost" size="sm" className="grow sm:ml-auto sm:grow-0" onClick={() => discard.mutate(undefined)} disabled={apply.isPending}>
+                <Trash2 /> Discard all
+              </Button>
+              <Button size="sm" className="grow sm:grow-0" onClick={() => apply.mutate()} disabled={apply.isPending}>
+                {apply.isPending ? <Loader2 className="animate-spin" /> : <Send />} Apply changes
+              </Button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </>
   );
 }

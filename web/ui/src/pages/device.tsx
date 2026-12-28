@@ -328,7 +328,7 @@ export function CompanionDialog({ deviceId, deviceName, slot = false, open, onOp
               <Badge variant={st?.sync_mode === "direct" ? "default" : "secondary"}>
                 {st?.sync_mode === "direct" ? "Direct sync" : "Syncthing"}
               </Badge>
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 basis-48">
                 <div className="font-medium">{st?.model || "Handheld"}</div>
                 <div className="text-xs text-muted-foreground">
                   {companionOS(st?.os_version) || "Companion"}
@@ -526,7 +526,7 @@ export function DevicePage() {
     return (
       <div className="space-y-4">
         <Skeleton className="h-20 w-96" />
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {[0, 1, 2, 3].map((i) => (
             <Skeleton key={i} className="h-44" />
           ))}
@@ -541,8 +541,8 @@ export function DevicePage() {
       <Crumbs items={[{ label: "Devices", to: "/" }, { label: d.display_name }]} />
       <PageHeader
         icon={
-          <div className="grid size-20 place-items-center rounded-3xl bg-gradient-to-br from-primary/30 to-cyan-500/20 text-primary ring-1 ring-primary/25">
-            <DeviceIcon kind={data.icon} className="size-11" />
+          <div className="grid size-14 shrink-0 place-items-center rounded-2xl sm:size-20 sm:rounded-3xl bg-gradient-to-br from-primary/30 to-cyan-500/20 text-primary ring-1 ring-primary/25">
+            <DeviceIcon kind={data.icon} className="size-8 sm:size-11" />
           </div>
         }
         title={d.display_name}
@@ -627,7 +627,7 @@ export function DevicePage() {
               No apps configured for this device yet. Open <b>Apps & folders</b> to choose what it runs.
             </div>
           ) : (
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               {data.systems.map((s, i) => (
                 <SystemCardView key={s.id} device={d.id} s={s} index={i} />
               ))}

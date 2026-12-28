@@ -31,7 +31,7 @@ function RevisionRow({ r, active, names, onRollback }: { r: Revision; active: bo
       <div className={cn("rounded-xl border bg-background/40 p-3 transition", active && "border-success/50 bg-success/5")}>
         <div className="flex flex-wrap items-center gap-2">
           {r.thumb_url && <img src={r.thumb_url} alt="" className="h-12 w-16 rounded-md object-cover [image-rendering:pixelated]" />}
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 basis-36">
             <div className="flex flex-wrap items-center gap-1.5 text-sm">
               {active && (
                 <Badge variant="success">
@@ -87,10 +87,10 @@ function SlotCard({ s, names, index, onRollback }: { s: Slot; names: Record<stri
   const activeRev = s.revisions.find((r) => r.sha256 === s.active_sha256);
   const shown = expanded ? s.revisions : s.revisions.slice(0, 3);
   return (
-    <motion.div {...itemEnter(index)} className="rounded-2xl border bg-card/70 p-5">
+    <motion.div {...itemEnter(index)} className="rounded-2xl border bg-card/70 p-4 sm:p-5">
       <div className="flex flex-wrap items-center gap-3">
         <div className="grid size-9 place-items-center rounded-lg bg-accent text-accent-foreground">{slotIcon(s)}</div>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-48">
           <div className="font-semibold">{s.label}</div>
           <div className="text-xs text-muted-foreground">
             {s.revisions.length} revision{s.revisions.length === 1 ? "" : "s"} · current {activeRev ? `from ${names[activeRev.source_device_id || ""] || "hub"}, ${timeAgo(activeRev.source_mtime)}` : "not set"}
@@ -166,8 +166,10 @@ export function GamePage() {
       />
       {open.length > 0 && (
         <Link to="/conflicts" className="mb-6 flex items-center gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive transition hover:bg-destructive/15">
-          <AlertTriangle className="size-5" />
-          {open.length} open conflict{open.length === 1 ? "" : "s"}: SaveHub has stopped sending this save until you decide. Review it →
+          <AlertTriangle className="size-5 shrink-0" />
+          <span>
+            {open.length} open conflict{open.length === 1 ? "" : "s"}: SaveHub has stopped sending this save until you decide. Review it →
+          </span>
         </Link>
       )}
       <h2 className="mb-3 flex items-center gap-2 text-sm font-medium text-muted-foreground">
@@ -180,9 +182,12 @@ export function GamePage() {
         ))}
       </div>
       <h2 className="mb-3 flex items-center gap-2 text-sm font-medium text-muted-foreground">
-        <ImageIcon className="size-4" /> Save states <span className="font-normal">(only shared between identical emulator cores)</span>
+        <ImageIcon className="size-4 shrink-0" />
+        <span>
+          Save states <span className="font-normal">(only shared between identical emulator cores)</span>
+        </span>
       </h2>
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {states.length === 0 && <div className="text-sm text-muted-foreground">No save states yet.</div>}
         {states.map((s, i) => (
           <SlotCard key={s.key.core_name + s.key.slot} s={s} names={data.device_names} index={i} onRollback={(rev) => setPending({ slot: s, rev })} />

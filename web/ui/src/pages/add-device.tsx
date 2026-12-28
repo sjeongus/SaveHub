@@ -32,7 +32,7 @@ export function AddDevicePage() {
       <div className="max-w-3xl space-y-6">
         <div>
           <div className="mb-3 text-sm font-medium">What kind of device is it?</div>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {deviceKinds.map((d) => (
               <ChoiceCard key={d.id} selected={kind === d.id} onClick={() => setKind(d.id)} icon={<DeviceIcon kind={d.icon} className="size-5" />} title={d.label} hint={d.hint} />
             ))}

@@ -71,7 +71,7 @@ export function SyncMap({ device, onlySyncing = false }: { device: string; onlyS
           .
         </div>
       )}
-      <div className="grid items-start gap-3 @3xl:grid-cols-2 @[110rem]:grid-cols-3">
+      <div className="grid grid-cols-1 items-start gap-3 @3xl:grid-cols-2 @[110rem]:grid-cols-3">
         {shown.map((s) => {
           const elsewhere = byDevice(s.saves_elsewhere);
           return (

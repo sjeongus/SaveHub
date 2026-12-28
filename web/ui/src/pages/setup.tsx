@@ -145,7 +145,7 @@ function Unmatched() {
           return (
             <motion.div key={u.device_id + u.rel_path} layout initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, height: 0 }} className="flex flex-wrap items-center gap-3 rounded-xl border p-3">
               <FileQuestion className="size-4 text-warning" />
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 basis-48">
                 <div className="truncate font-medium">{u.stem}</div>
                 <div className="truncate font-mono text-[11px] text-muted-foreground">
                   {u.device_id}: {u.rel_path}
@@ -294,7 +294,7 @@ export function SetupPage() {
   return (
     <>
       <PageHeader title="Advanced setup" subtitle="Manual tools. For a guided setup, use the setup guide." actions={<Button asChild variant="outline"><Link to="/welcome">Open setup guide</Link></Button>} />
-      <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1.4fr_1fr]">
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">

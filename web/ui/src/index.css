@@ -32,6 +32,8 @@
 }
 
 :root {
+  /* height of the tab bar shown at the bottom of narrow screens */
+  --bottom-nav: calc(3.5rem + 1px + env(safe-area-inset-bottom));
   --radius: 0.85rem;
   --background: oklch(0.985 0.003 270);
   --foreground: oklch(0.2 0.02 270);
@@ -88,6 +90,19 @@
   }
   ::selection {
     @apply bg-primary/30;
+  }
+}
+
+@media (width >= 48rem) {
+  :root {
+    --bottom-nav: 0px;
+  }
+}
+
+/* iOS zooms the page when a focused field's text is under 16px */
+@media (pointer: coarse) {
+  input {
+    font-size: 16px;
   }
 }
 

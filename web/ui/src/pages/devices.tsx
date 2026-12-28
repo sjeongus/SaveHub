@@ -42,7 +42,7 @@ function IconPicker({ device }: { device: DeviceCard }) {
       <DropdownMenuTrigger asChild>
         <button
           onClick={(e) => e.preventDefault()}
-          className="absolute right-3 top-3 grid size-7 place-items-center rounded-lg text-muted-foreground opacity-0 transition hover:bg-accent hover:text-foreground group-hover:opacity-100"
+          className="absolute right-3 top-3 grid size-7 place-items-center rounded-lg text-muted-foreground opacity-0 transition pointer-coarse:opacity-70 hover:bg-accent hover:text-foreground group-hover:opacity-100"
         >
           <Pencil className="size-3.5" />
         </button>
@@ -79,7 +79,7 @@ function DeviceTile({ d, index }: { d: DeviceCard; index: number }) {
             />
           </div>
           <div className="min-w-0 flex-1">
-            <div className="truncate text-base font-semibold">{d.display_name}</div>
+            <div className="truncate text-base font-semibold pointer-coarse:pr-6">{d.display_name}</div>
             <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
               {d.kind === "shared" ? <Users className="size-3.5" /> : <Radio className="size-3.5" />}
               <span>{statusLabel}</span>
@@ -195,7 +195,7 @@ export function DevicesPage() {
         <Stat icon={<Layers className="size-4" />} label="Files to classify" value={data?.stats.unmatched ?? "–"} />
       </div>
       {isLoading ? (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {[0, 1, 2].map((i) => (
             <Skeleton key={i} className="h-52" />
           ))}
@@ -205,14 +205,14 @@ export function DevicesPage() {
           Go to <Link to="/setup" className="text-primary underline-offset-4 hover:underline">Setup</Link> and adopt the save folders you already sync with Syncthing. Nothing on your devices changes.
         </EmptyState>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {data?.devices.map((d, i) => <DeviceTile key={d.id} d={d} index={i} />)}
         </div>
       )}
       {loose.length > 0 && (
         <>
           <h2 className="mb-3 mt-10 text-sm font-medium text-muted-foreground">Also in Syncthing, not managed yet</h2>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {loose.map((p, i) => <PeerTile key={p.id} p={p} index={i} />)}
           </div>
         </>

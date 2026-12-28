@@ -171,7 +171,7 @@ export function WelcomePage() {
         {first === null && active === null && (
           <div className="mt-6 flex flex-wrap items-center gap-4 rounded-2xl border border-success/40 bg-success/10 p-5">
             <PartyPopper className="size-7 text-success" />
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 basis-48">
               <div className="font-semibold">You're all set</div>
               <div className="text-sm text-muted-foreground">SaveHub keeps every device in sync and every save in history. Come back here any time to add a device.</div>
             </div>
@@ -190,7 +190,7 @@ function MemberRow({ group, m }: { group: string; m: OnboardMember }) {
   return (
     <div className={cn("flex flex-wrap items-center gap-3 rounded-xl border p-3", m.move === "done" && "border-success/40 bg-success/5")}>
       <DeviceIcon kind="handheld" className="size-5 text-muted-foreground" />
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 basis-48">
         <div className="text-sm font-medium">{m.name}</div>
         <div className="text-xs text-muted-foreground">
           {m.move === "done" ? "Has its own folders" : moving ? "Moving: finish the steps on the device" : "Still on the shared folder"} · {m.connected ? "online" : "offline"}
@@ -228,7 +228,7 @@ function DevicesStep() {
             return (
               <div key={d.id} className="flex flex-wrap items-center gap-3 rounded-xl border bg-card/60 p-3">
                 <DeviceIcon kind={d.icon} className="size-6 text-muted-foreground" />
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 basis-48">
                   <div className="text-sm font-medium">{d.name}</div>
                   <div className="text-xs text-muted-foreground">
                     {ready ? "Set up" : d.apps === 0 ? "Needs its apps" : "Needs connecting"} · {d.connected || d.companion ? "online" : "offline"}
@@ -249,7 +249,7 @@ function DevicesStep() {
           {o.peers.map((p) => (
             <div key={p.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-dashed bg-card/30 p-3">
               <span className={cn("size-2 rounded-full", p.pending || p.connected ? "bg-success" : "bg-muted-foreground/40")} />
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 basis-48">
                 <div className="text-sm font-medium">{p.name || p.id.slice(0, 7)}</div>
                 <div className="text-xs text-muted-foreground">{p.pending ? "Asked to connect" : p.connected ? "Online" : "Known to Syncthing"}</div>
               </div>
