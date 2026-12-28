@@ -229,6 +229,9 @@ export const api = {
   setPeerIgnored: (id: string, ignored: boolean, name = "") => call("PUT", `/api/peers/${encodeURIComponent(id)}/ignored`, { ignored, name }),
   address: () => call<HubAddress>("GET", "/api/address"),
   setPort: (port: number) => call<{ port: number; restarting: boolean }>("PUT", "/api/address/port", { port }),
+  update: () => call<UpdateStatus>("GET", "/api/update"),
+  checkUpdate: () => call<UpdateStatus>("POST", "/api/update/check"),
+  installUpdate: () => call<UpdateStatus>("POST", "/api/update/install"),
   health: () => fetch("/api/health").then((r) => r.json() as Promise<Health>),
   device: (id: string) => call<DeviceDetail>("GET", `/api/devices/${encodeURIComponent(id)}`),
   patchDevice: (id: string, body: { display_name?: string; icon?: string }) => call("PATCH", `/api/devices/${encodeURIComponent(id)}`, body),
@@ -299,6 +302,20 @@ export type AdoptReport = {
   discovery?: DiscoverReport;
   applied: boolean;
   notes: string[];
+};
+
+/** Updating SaveHub for Windows from the web UI. */
+export type UpdateStatus = {
+  supported: boolean;
+  current: string;
+  latest?: string;
+  available: boolean;
+  notes_url?: string;
+  checked_at?: number;
+  check_error?: string;
+  phase: "idle" | "downloading" | "installing" | "failed";
+  progress: number;
+  error?: string;
 };
 
 export type HubAddress = { port: number; urls: string[]; desktop: boolean; docker: boolean };

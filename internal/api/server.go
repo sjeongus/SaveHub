@@ -23,6 +23,7 @@ import (
 	"savehub/internal/migrate"
 	"savehub/internal/plugins"
 	"savehub/internal/syncthing"
+	"savehub/internal/update"
 	"savehub/internal/vault"
 )
 
@@ -32,16 +33,21 @@ type Server struct {
 	st  *syncthing.Client
 	log *slog.Logger
 	ui  http.Handler
+	upd *update.Updater
 }
 
 // New creates the HTTP handler.
 func New(e *engine.Engine, st *syncthing.Client, log *slog.Logger, ui http.Handler) http.Handler {
 	s := &Server{e: e, st: st, log: log, ui: ui}
+	s.startUpdater()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/status", s.status)
 	mux.HandleFunc("GET /api/address", s.address)
 	mux.HandleFunc("PUT /api/address/port", s.setPort)
+	mux.HandleFunc("GET /api/update", s.updateStatus)
+	mux.HandleFunc("POST /api/update/check", s.updateCheck)
+	mux.HandleFunc("POST /api/update/install", s.updateInstall)
 	mux.HandleFunc("GET /api/systems", s.systems)
 	mux.HandleFunc("GET /api/devices", s.devices)
 	mux.HandleFunc("POST /api/devices", s.upsertDevice)

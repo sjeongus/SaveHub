@@ -50,7 +50,7 @@ esac
     windows)
       echo "**\`SaveHub-Windows-Setup-$v.exe\`** installs SaveHub on Windows: the SaveHub server ${SERVER_VERSION:+$SERVER_VERSION }and, unless you use your own, Syncthing ${SYNCTHING_VERSION:-}. No admin rights needed."
       echo
-      echo "To update, run it over your current install: it closes SaveHub, keeps your settings, save library and devices, and starts SaveHub again."
+      echo "To update from 0.4.0 or newer, press **Update now** in SaveHub's web page. From older versions, run this over your current install: it closes SaveHub, keeps your settings, save library and devices, and starts SaveHub again."
       echo
       echo "Windows may show \"Windows protected your PC\" for a new download: choose **More info → Run anyway**."
       ;;

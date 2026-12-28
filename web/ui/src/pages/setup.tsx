@@ -3,10 +3,11 @@ import { Link } from "react-router";
 import { AnimatePresence, motion } from "motion/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowRightLeft, CheckCircle2, Globe, Circle, EyeOff, FolderSearch, Loader2, ScanSearch, Sparkles, Wand2, FileQuestion, Users } from "lucide-react";
+import { ArrowRightLeft, ArrowUpCircle, CheckCircle2, Globe, Circle, EyeOff, FolderSearch, Loader2, ScanSearch, Sparkles, Wand2, FileQuestion, Users } from "lucide-react";
 import { api, type AdoptReport, type DiscoverReport } from "@/lib/api";
 import { useHubAddress } from "@/lib/address";
 import { CopyText } from "@/components/wizard";
+import { UpdateCard, useCanUpdate } from "@/components/update";
 import { cn, timeAgo } from "@/lib/utils";
 import { PageHeader } from "@/components/layout";
 import { SystemTile } from "@/components/icons/systems";
@@ -290,6 +291,7 @@ export function SetupPage() {
     },
     onError: (e: Error) => toast.error(e.message),
   });
+  const canUpdate = useCanUpdate();
   const adoptable = adoptPreview?.folders.filter((f) => f.status === "adopt").length ?? 0;
   return (
     <>
@@ -357,6 +359,19 @@ export function SetupPage() {
               <Moves />
             </CardContent>
           </Card>
+          {canUpdate && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <ArrowUpCircle className="size-5 text-primary" /> Updates
+                </CardTitle>
+                <CardDescription>Updates come from SaveHub's releases on GitHub. Your settings and saves stay as they are.</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <UpdateCard />
+              </CardContent>
+            </Card>
+          )}
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">

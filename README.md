@@ -23,7 +23,7 @@ You need SaveHub running in **one** place. Pick whichever fits:
 
 | Where | How |
 | --- | --- |
-| **Windows** | Download `SaveHub-Windows-Setup-<version>.exe` from [Releases](https://github.com/sjeongus/SaveHub/releases) and run it. It installs SaveHub and, unless you already have Syncthing, a copy of Syncthing that SaveHub runs for you. SaveHub then sits in the system tray and opens its setup guide in your browser. No admin rights needed. To update, run a newer installer: it closes SaveHub, keeps your settings and saves, and starts it again. |
+| **Windows** | Download `SaveHub-Windows-Setup-<version>.exe` from [Releases](https://github.com/sjeongus/SaveHub/releases) and run it. It installs SaveHub and, unless you already have Syncthing, a copy of Syncthing that SaveHub runs for you. SaveHub then sits in the system tray and opens its setup guide in your browser. No admin rights needed. To update, press **Update now** when SaveHub's web page says a new version is available, or look under **Advanced setup > Updates**. It downloads the release from GitHub and installs it without any questions. Running a newer installer yourself works too. Either way your settings and saves are kept. |
 | **NAS or server (Docker)** | Use `ghcr.io/sjeongus/savehub:stable` (latest release) or `:latest` (ongoing development) with the included `docker-compose.yml`. See [Docker](#docker) below. |
 
 Then open SaveHub in a browser (`http://localhost:8080` on Windows, `http://<nas>:8080` for Docker) and follow **Setup**.

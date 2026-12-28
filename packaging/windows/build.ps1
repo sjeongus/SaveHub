@@ -30,7 +30,7 @@ $go = (Get-Command go -ErrorAction SilentlyContinue).Source
 if (-not $go) { $go = "$HOME\sdk\go\bin\go.exe" }
 $env:CGO_ENABLED = "0"; $env:GOOS = "windows"; $env:GOARCH = "amd64"
 Push-Location $root
-& $go build -trimpath -ldflags "-s -w -X main.version=$ServerVersion" -o "$out\bin\savehub-server.exe" ./cmd/savehub
+& $go build -trimpath -ldflags "-s -w -X main.version=$ServerVersion -X savehub/internal/update.WindowsVersion=$Version" -o "$out\bin\savehub-server.exe" ./cmd/savehub
 if ($LASTEXITCODE) { throw "go build savehub failed" }
 # Icon and version info for SaveHub.exe (Explorer, Task Manager, Installed apps).
 $numeric = ($Version -split '-')[0] + ".0"

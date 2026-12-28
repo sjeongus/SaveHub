@@ -86,7 +86,7 @@ Type: filesandordirs; Name: "{app}\licenses"
 var
   UpdatePage: TOutputMsgWizardPage;
   InstalledVersion: String;
-  Updating, Reinstalling, WasRunning: Boolean;
+  Updating, Reinstalling, WasRunning, Installed: Boolean;
   ModePage: TInputOptionWizardPage;
   FoldersPage: TInputDirWizardPage;
   ConnectPage: TInputQueryWizardPage;
@@ -412,6 +412,8 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   F: String;
 begin
+  if CurStep = ssPostInstall then
+    Installed := True;
   if (CurStep = ssPostInstall) and not Upgrade then
   begin
     F := SettingsFile();
@@ -428,6 +430,15 @@ begin
       SetIniString('SaveHub', 'syncthing_path', CheckedServerPath, F);
     end;
   end;
+end;
+
+// An update that failed after closing SaveHub starts the old version again.
+procedure DeinitializeSetup();
+var
+  ResultCode: Integer;
+begin
+  if IsUpdate() and WasRunning and not Installed and not CheckForMutexes(TrayMutex) then
+    Exec(ExpandConstant('{app}\SaveHub.exe'), '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
 end;
 
 function InsideApp(const Dir: String): Boolean;

@@ -8,6 +8,7 @@ import { Logo } from "@/components/logo";
 import { cn } from "@/lib/utils";
 import { Tooltip } from "@/components/ui/tooltip";
 import { ApplyBar } from "@/components/apply-bar";
+import { UpdateNotice } from "@/components/update";
 
 const nav = [
   { to: "/", label: "Devices", icon: MonitorSmartphone, end: true },
@@ -96,6 +97,7 @@ export function Layout() {
         </div>
       </header>
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8">
+        <UpdateNotice />
         <motion.div
           key={location.pathname}
           initial={{ opacity: 0, y: 8 }}

@@ -49,7 +49,7 @@ export function WelcomePage() {
   let n = 0;
   return (
     <>
-      <PageHeader title="Set up SaveHub" subtitle="SaveHub walks you through everything. Each step checks itself, so you always know what's left." />
+      <PageHeader title="Set up SaveHub" subtitle="SaveHub walks you through everything. Each step checks itself, so you always know what's left." actions={<Button asChild variant="outline"><Link to="/setup">Advanced setup</Link></Button>} />
       <div className="max-w-3xl">
         <WizardStep
           n={++n}
