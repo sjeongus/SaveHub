@@ -1,0 +1,11 @@
+{
+  "apps": [
+    {
+      "id": "dev.savehub.companion",
+      "url": "https://github.com/sjeongus/SaveHub",
+      "author": "sjeongus",
+      "name": "SaveHub Companion",
+      "additionalSettings": "{\"includePrereleases\":false,\"fallbackToOlderReleases\":true,\"filterReleaseTitlesByRegEx\":\"^SaveHub for Android \",\"verifyLatestTag\":false,\"sortMethodChoice\":\"date\",\"versionExtractionRegEx\":\"^android/v(.*)$\",\"matchGroupToUse\":\"1\",\"versionDetection\":true,\"apkFilterRegEx\":\"^SaveHub-Android-.*[.]apk$\"}"
+    }
+  ]
+}

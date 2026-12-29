@@ -2,6 +2,16 @@
 
 Keep your emulator saves in sync across handhelds, PCs and the Steam Deck. Every version of every save is kept, so nothing is ever lost.
 
+### Get the Android app, with automatic updates
+
+[<img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Add to Obtainium" height="80">](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.savehub.companion%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fsjeongus%2FSaveHub%22%2C%22author%22%3A%22sjeongus%22%2C%22name%22%3A%22SaveHub%20Companion%22%2C%22additionalSettings%22%3A%22%7B%5C%22includePrereleases%5C%22%3Afalse%2C%5C%22fallbackToOlderReleases%5C%22%3Atrue%2C%5C%22filterReleaseTitlesByRegEx%5C%22%3A%5C%22%5ESaveHub%20for%20Android%20%5C%22%2C%5C%22verifyLatestTag%5C%22%3Afalse%2C%5C%22sortMethodChoice%5C%22%3A%5C%22date%5C%22%2C%5C%22versionExtractionRegEx%5C%22%3A%5C%22%5Eandroid%2Fv%28.%2A%29%24%5C%22%2C%5C%22matchGroupToUse%5C%22%3A%5C%221%5C%22%2C%5C%22versionDetection%5C%22%3Atrue%2C%5C%22apkFilterRegEx%5C%22%3A%5C%22%5ESaveHub-Android-.%2A%5B.%5Dapk%24%5C%22%7D%22%7D)
+
+**For Android handhelds and phones.** On the device, install [Obtainium](https://github.com/ImranR98/Obtainium), then tap the badge. Obtainium installs the **SaveHub companion app** and tells you when a new version is out. It follows only the Android app, never the server or Windows releases. The app needs a SaveHub server to connect to: see [Install](#install).
+
+If the badge doesn't open Obtainium, download [`android/obtainium.json`](android/obtainium.json) and import it there under **Import/Export**.
+
+---
+
 SaveHub is a small server that runs on one always-on machine: a Windows PC, or a NAS or home server through Docker. Your devices sync with it through [Syncthing](https://syncthing.net). SaveHub keeps the history, works out which copy is newest, renames saves between emulators that use different file names, and sends each device the games you picked for it.
 
 ```
@@ -34,6 +44,8 @@ Then open SaveHub in a browser (`http://localhost:8080` on Windows, `http://<nas
 
 * syncs saves directly with SaveHub over your network (no Syncthing needed), or
 * sets up the device's own Syncthing-Fork folders for you.
+
+To keep it up to date automatically, [add it to Obtainium](#get-the-android-app-with-automatic-updates).
 
 See [Android companion app](#android-companion-app) for details.
 
