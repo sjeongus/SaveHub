@@ -209,6 +209,25 @@ type DirectRoot struct {
 	App           string `json:"app,omitempty"`
 	SubPath       string `json:"sub_path"`
 	SuggestedPath string `json:"suggested_path,omitempty"`
+	// Parts are the folders that can be linked instead of the root, for apps
+	// set to keep saves and states in different places. Older apps ignore them.
+	Parts []DirectRoot `json:"parts,omitempty"`
+}
+
+// rootParts splits an app root into its saves and states folders.
+func rootParts(r DirectRoot) []DirectRoot {
+	l, ok := profiles.LayoutByID(r.App)
+	if !ok || l.Saves == "" || l.States == "" || l.Saves == l.States {
+		return nil
+	}
+	part := func(kind, label, dir string) DirectRoot {
+		p := DirectRoot{ID: r.ID + "/" + kind, Label: r.Label + " " + label, App: r.App, SubPath: path.Join(r.SubPath, dir)}
+		if r.SuggestedPath != "" {
+			p.SuggestedPath = path.Join(r.SuggestedPath, dir)
+		}
+		return p
+	}
+	return []DirectRoot{part("saves", "saves", l.Saves), part("states", "save states", l.States)}
 }
 
 // Plan is what the device should look like.
@@ -357,8 +376,11 @@ func buildDirectRoots(d db.Device, profs []profiles.Profile, folders []PlanFolde
 			label = l.Name
 		}
 		rawID := pr.Layout
+		if pr.RootID != "" {
+			rawID = pr.RootID
+		}
 		if sub != "" {
-			rawID = pr.Layout + "-" + strings.ReplaceAll(sub, "/", "-")
+			rawID += "-" + strings.ReplaceAll(sub, "/", "-")
 		}
 		out = append(out, DirectRoot{
 			ID:            uniqueID(rawID),
@@ -367,6 +389,7 @@ func buildDirectRoots(d db.Device, profs []profiles.Profile, folders []PlanFolde
 			SubPath:       sub,
 			SuggestedPath: AndroidRoots[pr.Layout],
 		})
+		out[len(out)-1].Parts = rootParts(out[len(out)-1])
 	}
 	if len(out) == 0 {
 		for _, f := range folders {

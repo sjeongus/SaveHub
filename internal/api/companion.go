@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"savehub/internal/companion"
 	"savehub/internal/db"
 	"savehub/internal/migrate"
+	"savehub/internal/profiles"
 	"savehub/internal/vault"
 )
 
@@ -55,7 +57,49 @@ func (s *Server) companionPair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("companion paired", "device", res.DeviceID, "model", req.Model)
+	s.connectCompanion(ctxOf(r), res.DeviceID)
+	s.lib.kick(res.DeviceID)
 	writeJSON(w, http.StatusOK, res)
+}
+
+// connectCompanion finishes the hub's side for a device whose app syncs through
+// Syncthing: adds the device to the hub's Syncthing and offers it the folders
+// of its apps. The pairing code is the permission. A device that already has
+// a connection, or is being moved out of a shared folder, is left alone.
+func (s *Server) connectCompanion(ctx context.Context, id string) {
+	q := s.e.Store().DB
+	cs := companion.GetStatus(ctx, q, id)
+	if s.st == nil || s.e.Config().DryRun || cs.SyncthingID == "" || cs.SyncMode != companion.SyncModeSyncthing {
+		return
+	}
+	s.connectMu.Lock()
+	defer s.connectMu.Unlock()
+	d, err := db.GetDevice(ctx, q, id)
+	if err != nil || d.IsShared() || len(d.Folders) > 0 {
+		return
+	}
+	if len(d.Members) == 0 {
+		if err := s.st.AddDevice(ctx, cs.SyncthingID, d.DisplayName); err != nil {
+			s.log.Warn("add paired device to Syncthing", "device", id, "err", err)
+			return
+		}
+		d.Members = []string{cs.SyncthingID}
+		if err := db.UpsertDevice(ctx, q, d); err != nil {
+			s.log.Warn("connect paired device", "device", id, "err", err)
+			return
+		}
+	}
+	ps, err := profiles.Load(ctx, q, id)
+	if err != nil || len(ps) == 0 {
+		return // the folders follow once its apps are chosen
+	}
+	if _, err := migrate.EnsureProfileFolders(ctx, s.e.Store(), s.st, s.e.Config().DevicesDir, id, ps); err != nil {
+		s.log.Warn("provision app folders", "device", id, "err", err)
+	}
+	if err := s.e.Reload(ctx); err != nil {
+		s.log.Error("reload", "err", err)
+	}
+	s.e.RefreshWatches()
 }
 
 func (s *Server) companionDevice(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -73,6 +117,7 @@ func (s *Server) companionPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.connectCompanion(ctxOf(r), dev) // devices paired before SaveHub did this
 	p, err := companion.BuildPlan(ctxOf(r), s.e.Store(), s.st, dev)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
@@ -120,6 +165,7 @@ func (s *Server) companionSetMode(w http.ResponseWriter, r *http.Request) {
 	}
 	mode := companion.NormalizeSyncMode(req.SyncMode)
 	s.e.InvalidateReady(dev)
+	s.connectCompanion(ctxOf(r), dev)
 	if mode == companion.SyncModeDirect && !s.e.Config().DryRun {
 		go s.e.ReconcileAll(ctxBackground())
 	}

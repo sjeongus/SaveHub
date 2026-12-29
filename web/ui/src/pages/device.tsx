@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { AnimatePresence, motion } from "motion/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -17,6 +17,7 @@ import { Switch } from "@/components/ui/switch";
 import { Segmented } from "@/components/ui/segmented";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AppsEditor } from "@/pages/apps";
+import { ImportQuestions } from "@/components/import";
 import { SyncMap } from "@/components/sync-map";
 import { useHubAddress } from "@/lib/address";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -238,7 +239,7 @@ export function CompanionDialog({ deviceId, deviceName, slot = false, open, onOp
               ? "How this device is connected, and the folders it syncs."
               : slot
                 ? "slot has SaveHub built in. Enter this code on the handheld to connect it."
-                : "Connect the SaveHub Companion Android app to configure this handheld's Syncthing folders in one tap."}
+                : "Connect the SaveHub Companion Android app to sync this handheld's saves, with or without Syncthing."}
           </DialogDescription>
         </DialogHeader>
 
@@ -308,7 +309,9 @@ export function CompanionDialog({ deviceId, deviceName, slot = false, open, onOp
                 </li>
                 <li className="flex gap-2.5">
                   <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">3</span>
-                  <span>Connect Syncthing-Fork&apos;s local API key in the app to review and apply your save folders in one tap.</span>
+                  <span>
+                    <b>Direct Sync:</b> open <b>Folders</b>, grant access to your save folders, then tap <b>Sync now</b>. <b>Syncthing:</b> connect Syncthing-Fork&apos;s local API key to set up the folders in one tap.
+                  </span>
                 </li>
               </ol>
             )}
@@ -505,6 +508,9 @@ function CleanupDialog({ device, open, onOpenChange }: { device: string; open: b
 
 export function DevicePage() {
   const { id = "" } = useParams();
+  const [params, setParams] = useSearchParams();
+  const tab = params.get("tab") || "systems";
+  const setTab = (t: string) => setParams(t === "systems" ? {} : { tab: t }, { replace: true });
   const qc = useQueryClient();
   const [companionOpen, setCompanionOpen] = useState(false);
   const [cleanupOpen, setCleanupOpen] = useState(false);
@@ -609,7 +615,10 @@ export function DevicePage() {
           These devices still share one folder, so they all receive the same saves. SaveHub keeps a history of every change and catches conflicts. Move a device out to choose its systems on its own.
         </div>
       )}
-      <Tabs defaultValue="systems">
+      <div className="mb-6 empty:hidden">
+        {d.kind !== "shared" && <ImportQuestions device={d.id} />}
+      </div>
+      <Tabs value={tab} onValueChange={setTab}>
         <TabsList className="mb-6">
           <TabsTrigger value="systems">
             <Gamepad2 /> Systems & games

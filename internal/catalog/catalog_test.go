@@ -19,6 +19,7 @@ func TestGameKey(t *testing.T) {
 		{"Final Fantasy VII (USA) (Disc 1)", "Final Fantasy VII (USA) (Disc 2)"},
 		{"Pokemon Red", "Pokemon Red (Hack)"},
 		{"Pokemon Red", "Pokemon Blue"},
+		{"ドラゴンクエスト3", "ファイナルファンタジー3"},
 	}
 	for _, d := range different {
 		if GameKey(d[0]) == GameKey(d[1]) {

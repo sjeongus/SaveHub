@@ -117,7 +117,7 @@ The `internal/simulate` tests run all three scenarios. Each test asserts that no
 | `SYNCTHING_API_KEY` | **required** | Syncthing API key |
 | `DEBOUNCE_SECONDS` | `15` | Quiet period with unchanged size and mtime before ingesting |
 | `DRY_RUN` | `false` | Log decisions only. Writes no files or DB rows, and blocks resolve and rollback |
-| `AUTO_CREATE_GAMES` | `false` | Register unknown stems as new games. When off, they appear under **Setup → Unmatched** |
+| `AUTO_CREATE_GAMES` | `false` | Register every unknown save as a new game right away, even for systems a device doesn't sync. When off, SaveHub still adds the games of the systems you switched on for a device; the rest appear under **Setup → Unmatched** |
 | `RESCAN_INTERVAL_MINUTES` | `10` | Safety-net full rescan (`0` disables it) |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 | `PUID` / `PGID` / `TZ` | `1000` / `1000` / `UTC` | linuxserver-style user mapping. Match these to Syncthing. `/devices` must be writable by this user. SaveHub never changes its ownership |
@@ -304,7 +304,9 @@ The Android companion (`android/`) runs on Android handhelds (Android 8+ through
 1. **Pair:** In the SaveHub Web UI, open your device page and click **Pair Android app** to generate a 6-digit pairing code. Enter your SaveHub URL and code in the companion app.
 2. **Choose your sync mode:**
    - **Syncthing-Fork:** Grant **Allow management of all files** in Android App Settings (required on Android 15/16 for `/storage/emulated/0/...`), copy the API Key from **Settings → Web GUI** into the companion app's **Settings** tab (Auto protocol handles Syncthing-Fork's local self-signed HTTPS automatically), review folder paths in **Folders**, and tap **Apply changes**. When migrating off a shared folder, the companion leaves the old Syncthing folder config first and attaches the new folder at the exact same storage directory without deleting any files.
-   - **Direct Sync:** Switch to **Direct Sync** (or let the companion select it automatically when Syncthing-Fork isn't installed), tap **Grant access** on each suggested save folder in **Folders** using Android's folder picker, and tap **Sync now**.
+   - **Direct Sync:** Switch to **Direct Sync** (or let the companion select it automatically when Syncthing-Fork isn't installed), tap **Grant access** on each suggested save folder in **Folders** using Android's folder picker, and tap **Sync now**. If your app keeps saves and save states in different places, tap **Use separate folders for saves and states** (companion 0.3.0 and newer).
+
+**Starting from nothing.** No Syncthing and no existing library are needed. SaveHub reads the saves a device sends, adjusts the device's app folders to what is really there, and adds the games of every system you switched on. The library is created in `DATA_DIR/vault`. When a folder holds several systems and the names don't tell which (Gambatte's Game Boy and Game Boy Color saves, for example), the device page asks. Editing a device's **Apps & folders** by hand stops SaveHub from adjusting them. A paired [slot](https://github.com/sjeongus/slot) device works the same way.
 
 **Direct Sync in the background.** Once folders are granted, Direct Sync also runs on its own (**Settings → Background sync**):
 

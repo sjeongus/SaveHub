@@ -591,6 +591,9 @@ func (e *Engine) recordUnmatched(ctx context.Context, u db.Unmatched) {
 	if err := db.RecordUnmatched(ctx, e.store.DB, u); err != nil {
 		e.log.Error("record unmatched", "err", err)
 	}
+	if fn := e.onUnmatched.Load(); fn != nil && (u.Reason == "no_adapter_match" || u.Reason == "unknown_game") {
+		(*fn)(u.DeviceID)
+	}
 }
 
 // materialize mirrors the active revision into DATA_DIR/vault for browsing/backup.

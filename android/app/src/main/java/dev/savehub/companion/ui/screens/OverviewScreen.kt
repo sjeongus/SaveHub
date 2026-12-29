@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.savehub.companion.core.AndroidPaths
+import dev.savehub.companion.core.DirectRoots
 import dev.savehub.companion.core.SyncMode
 import dev.savehub.companion.data.DeviceInspector
 import dev.savehub.companion.ui.CompanionUiState
@@ -151,8 +152,9 @@ fun OverviewScreen(
                                 tone = if (hubOnline) PillTone.SUCCESS else PillTone.ERROR,
                             )
                             if (state.effectiveSyncMode == SyncMode.DIRECT) {
-                                val rootsCount = plan?.directRoots?.size ?: 0
-                                val linkedCount = plan?.directRoots?.count { !state.prefs.directFolderUris[it.id].isNullOrBlank() } ?: 0
+                                val uris = state.prefs.directFolderUris
+                                val rootsCount = DirectRoots.active(plan?.directRoots.orEmpty(), uris).size
+                                val linkedCount = DirectRoots.linked(plan?.directRoots.orEmpty(), uris).size
                                 StatusPill(
                                     text = when {
                                         linkedCount > 0 && rootsCount > 0 -> "Direct sync · $linkedCount/$rootsCount linked"
@@ -216,7 +218,7 @@ fun OverviewScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 val folderStatCount = if (state.effectiveSyncMode == SyncMode.DIRECT) {
-                    plan?.directRoots?.size ?: 0
+                    DirectRoots.active(plan?.directRoots.orEmpty(), state.prefs.directFolderUris).size
                 } else {
                     plan?.folders?.size ?: 0
                 }
@@ -253,8 +255,8 @@ fun OverviewScreen(
 
         // Contextual Next-Step Action Card
         item {
-            val directRoots = plan?.directRoots.orEmpty()
-            val grantedDirectCount = directRoots.count { !state.prefs.directFolderUris[it.id].isNullOrBlank() }
+            val directRoots = DirectRoots.active(plan?.directRoots.orEmpty(), state.prefs.directFolderUris)
+            val grantedDirectCount = DirectRoots.linked(directRoots, state.prefs.directFolderUris).size
             val directPlan = state.directSyncPlan
 
             when {

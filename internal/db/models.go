@@ -1000,6 +1000,24 @@ func SetDeviceOS(ctx context.Context, q DBTX, id, osName string) error {
 	return err
 }
 
+// SetAutoSetup records whether SaveHub may adjust a device's app folders to
+// match the saves it receives.
+func SetAutoSetup(ctx context.Context, q DBTX, id string, on bool) error {
+	v := 0
+	if on {
+		v = 1
+	}
+	_, err := q.ExecContext(ctx, `UPDATE devices SET auto_setup=? WHERE id=?`, v, id)
+	return err
+}
+
+// IsAutoSetup reports whether SaveHub may adjust a device's app folders.
+func IsAutoSetup(ctx context.Context, q DBTX, id string) bool {
+	var v int
+	err := q.QueryRowContext(ctx, `SELECT auto_setup FROM devices WHERE id=?`, id).Scan(&v)
+	return err == nil && v == 1
+}
+
 // IsCompanionDirectSync reports whether device id has a paired companion set
 // to direct HTTP sync (where SaveHub routes saves directly without Syncthing).
 func IsCompanionDirectSync(ctx context.Context, q DBTX, deviceID string) bool {

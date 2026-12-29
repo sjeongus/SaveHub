@@ -78,6 +78,8 @@ data class DirectRoot(
     val subPath: String = "",
     @SerialName("suggested_path")
     val suggestedPath: String = "",
+    /** The saves and states folders, which can be linked instead of the whole folder. */
+    val parts: List<DirectRoot> = emptyList(),
 )
 
 @Serializable

@@ -117,7 +117,9 @@ export type SystemCard = {
 export type PendingChange = { id: number; kind: string; device_id: string; device_name: string; target: string; description: string; created_at: number };
 
 export type ProfileCore = { dir: string; core: string; systems: string[]; ext: string; companions: string; states_with_saves: boolean; files?: number };
-export type Profile = { id?: number; layout: string; base: string; cores: ProfileCore[] };
+export type Profile = { id?: number; layout: string; base: string; cores: ProfileCore[]; root_id?: string };
+export type ImportAsk = { folder: string; systems: string[]; stems: string[] };
+export type DeviceImport = { direct: boolean; received: number; games: number; choosing: boolean; asks: ImportAsk[]; unknown_folders: { folder: string; files: number }[] };
 export type LayoutDef = { id: string; name: string; description: string; saves: string; states: string; flat: boolean; platforms: string[]; available: boolean };
 export type DeviceApps = {
   os: string;
@@ -265,6 +267,8 @@ export const api = {
   unmatched: () => call<{ device_id: string; rel_path: string; system_id?: string; stem?: string; reason: string; last_seen: number }[]>("GET", "/api/unmatched"),
   games: () => call<Game[]>("GET", "/api/games"),
   createGame: (system_id: string, canonical_stem: string) => call("POST", "/api/games", { system_id, canonical_stem }),
+  createGames: (games: { system_id: string; stem: string }[]) => call<{ added: number }>("POST", "/api/games/bulk", { games }),
+  deviceImport: (id: string) => call<DeviceImport>("GET", `/api/devices/${encodeURIComponent(id)}/import`),
   alias: (alias_stem: string, game_id: string) => call("POST", "/api/aliases", { alias_stem, game_id }),
   setCRC: (game_id: string, rom_crc32: string) => call("POST", "/api/games/crc", { game_id, rom_crc32 }),
   discover: (apply: boolean, subscribe = false) => call<DiscoverReport>("POST", "/api/discover", { apply, subscribe }),

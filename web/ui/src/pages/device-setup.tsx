@@ -13,6 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ChoiceCard, CopyText, HubIdCard, LiveStatus, NextButton, WizardStep, type StepState } from "@/components/wizard";
+import { FirstSync, ImportQuestions } from "@/components/import";
 import { SyncMap } from "@/components/sync-map";
 import { CompanionDialog } from "@/pages/device";
 
@@ -120,6 +121,11 @@ export function DeviceSetupPage() {
             }}
           />
         </WizardStep>
+        {gamesDone && active === null && (
+          <div className="mt-6">
+            <ImportQuestions device={id} />
+          </div>
+        )}
         {appsDone && connectDone && gamesDone && active === null && (
           <div className="mt-6 flex flex-wrap items-center gap-4 rounded-2xl border border-success/40 bg-success/10 p-5">
             <PartyPopper className="size-7 text-success" />
@@ -288,7 +294,7 @@ function ConnectStep({ id, name, os, onDone }: { id: string; name: string; os: s
           Connected with the SaveHub app{c.companion.model ? ` on ${c.companion.model}` : ""}.
           {c.companion.sync_mode === "direct" ? " It syncs directly, no Syncthing needed." : " It uses Syncthing on the device."}
         </LiveStatus>
-        {c.companion.sync_mode === "direct" && !isSlot(os) && <div className="text-sm text-muted-foreground">In the app, link each folder it asks for. The app shows exactly which ones.</div>}
+        {c.companion.sync_mode === "direct" && <FirstSync device={id} slot={isSlot(os)} />}
         <NextButton onClick={onDone}>
           Continue <ArrowRight />
         </NextButton>

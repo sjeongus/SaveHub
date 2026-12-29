@@ -6,6 +6,7 @@ package catalog
 import (
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // Core describes one emulator core's save folder.
@@ -175,7 +176,9 @@ func GameKey(stem string) string {
 	s = tagRe.ReplaceAllString(s, "")
 	var b strings.Builder
 	for _, r := range strings.ToLower(s) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+		// Letters of any script count: dropping them would make every Japanese
+		// title that ends in "3" the same game.
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) {
 			b.WriteRune(r)
 		}
 	}

@@ -295,6 +295,7 @@ func (s *Server) applyPending(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("%s apps: %w", p.DeviceID, err))
 			return
 		}
+		db.SetAutoSetup(ctx, q, p.DeviceID, false) // edited by hand: SaveHub leaves the folders alone from here on
 		if created, ferr := migrate.EnsureProfileFolders(ctx, s.e.Store(), s.st, s.e.Config().DevicesDir, p.DeviceID, ps); ferr != nil {
 			s.log.Warn("provision app folders", "device", p.DeviceID, "err", ferr)
 		} else if len(created) > 0 {

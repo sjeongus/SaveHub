@@ -468,6 +468,10 @@ func TestSyncModeDirectRootsAndFileHelpers(t *testing.T) {
 	if plan.DirectRoots[1].SubPath != "daisy" || plan.DirectRoots[1].SuggestedPath != "/storage/emulated/0/Pokedaisy" {
 		t.Fatalf("unexpected second DirectRoot: %+v", plan.DirectRoots[1])
 	}
+	if ps := plan.DirectRoots[0].Parts; len(ps) != 2 || ps[0].SubPath != "retro/saves" || ps[1].SubPath != "retro/states" ||
+		ps[1].SuggestedPath != "/storage/emulated/0/RetroArch/states" || ps[0].ID == ps[1].ID {
+		t.Fatalf("saves and states should be linkable on their own: %+v", ps)
+	}
 
 	// File path hygiene & WriteDirectUpload zero-data-loss conflict guard
 	for _, bad := range []string{"", "/abs/path.srm", "../escape.srm", ".stfolder/x", "foo.sync-conflict-20260101-120000-ABCDEFG.srm"} {

@@ -1,6 +1,7 @@
 package dev.savehub.companion.data
 
 import android.content.Context
+import dev.savehub.companion.core.DirectRoots
 import dev.savehub.companion.core.DirectSyncCache
 import dev.savehub.companion.core.DirectSyncEngine
 import dev.savehub.companion.core.DirectSyncOutcome
@@ -92,7 +93,7 @@ class DirectSyncRunner(private val context: Context) {
             val (remote, next) = remoteFiles(prefs, cache)
             cache = next.copy(hashes = store.hashes)
             cacheStore.save(cache)
-            return DirectSyncEngine.plan(local, remote, prefs.directSyncBaseline)
+            return DirectSyncEngine.plan(local, remote.filter { store.covers(it.relPath) }, prefs.directSyncBaseline)
         } finally {
             lock.unlock()
         }
@@ -119,7 +120,7 @@ class DirectSyncRunner(private val context: Context) {
             cache = c
             planFresh = true
         }
-        if (plan.directRoots.none { !prefs.directFolderUris[it.id].isNullOrBlank() }) {
+        if (DirectRoots.linked(plan.directRoots, prefs.directFolderUris).isEmpty()) {
             cacheStore.save(cache)
             return RunResult.Skipped("No folders granted")
         }
@@ -156,7 +157,7 @@ class DirectSyncRunner(private val context: Context) {
                 client = client,
                 store = store,
                 localFiles = local,
-                remoteFiles = remote,
+                remoteFiles = remote.filter { store.covers(it.relPath) },
                 baselineHashes = prefs.directSyncBaseline,
                 deferModifiedAfterSec = if (trigger.background) System.currentTimeMillis() / 1000L - SETTLE_SECONDS else 0L,
                 gzipUploads = cache.gzipUploads,

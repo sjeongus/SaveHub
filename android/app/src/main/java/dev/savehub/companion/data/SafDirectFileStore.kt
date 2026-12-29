@@ -6,6 +6,7 @@ import android.provider.DocumentsContract
 import dev.savehub.companion.core.CachedHash
 import dev.savehub.companion.core.DirectFileStore
 import dev.savehub.companion.core.DirectRoot
+import dev.savehub.companion.core.DirectRoots
 import dev.savehub.companion.core.DirectSyncPaths
 import dev.savehub.companion.core.LocalSyncFile
 import kotlinx.coroutines.Dispatchers
@@ -24,7 +25,7 @@ import java.security.MessageDigest
  */
 class SafDirectFileStore(
     private val context: Context,
-    private val roots: List<DirectRoot>,
+    appRoots: List<DirectRoot>,
     private val grantedUris: Map<String, String>,
     hashCache: Map<String, CachedHash> = emptyMap(),
 ) : DirectFileStore {
@@ -44,6 +45,11 @@ class SafDirectFileStore(
     ) {
         val isDir: Boolean get() = mimeType == DocumentsContract.Document.MIME_TYPE_DIR
     }
+
+    private val roots = DirectRoots.linked(appRoots, grantedUris)
+
+    /** Whether a linked folder holds this file; others can't be read or written. */
+    fun covers(relPath: String): Boolean = DirectRoots.covers(roots, relPath)
 
     private val resolver = context.contentResolver
     private val previous = hashCache

@@ -77,6 +77,7 @@ type NeedsSystem struct {
 	Systems []string `json:"candidate_systems"`
 	Paths   []string `json:"paths"`
 	core    string
+	files   []fileRef
 }
 
 func contains(s []string, v string) bool {
@@ -103,6 +104,14 @@ type Options struct {
 	Subscribe bool              // with Apply: subscribe each device to its detected systems (battery + states)
 	Assume    map[string]string // core id -> system for unregistered games in shared folders (e.g. gambatte=gbc)
 	Overwrite bool              // replace app configurations the user already saved
+	// Device limits the run to games found on this device in systems it syncs,
+	// read through the apps it is configured with. Its configuration is left alone.
+	Device string
+}
+
+// fileRef is one save found on a device.
+type fileRef struct {
+	device, dir, stem string
 }
 
 var saveExts = map[string]bool{".srm": true, ".sav": true, ".mcr": true, ".dsv": true, ".eep": true, ".fla": true, ".sra": true, ".mpk": true}
@@ -119,16 +128,32 @@ func Run(ctx context.Context, store *db.Store, devicesDir string, opt Options) (
 	for _, d := range devs {
 		root := engine.ResolveRoot(devicesDir, d)
 		dl, ads := detectDevice(d.ID, root, appRoots(d))
+		if opt.Device != "" {
+			saved, err := db.AdaptersForDevice(ctx, store.DB, d.ID)
+			if err != nil {
+				return nil, err
+			}
+			if len(saved) > 0 {
+				ads = saved
+			}
+		}
 		rep.Devices = append(rep.Devices, dl)
 		proposed = append(proposed, ads...)
 	}
 
-	// Games: group stems across devices by system + catalog.GameKey.
-	type group struct {
-		system  string
-		stems   map[string]int
-		devices map[string]bool
+	reg, err := loadRegistry(ctx, store.DB)
+	if err != nil {
+		return nil, err
 	}
+
+	// Games: group unregistered stems across devices by system + catalog.GameKey.
+	type group struct {
+		system, key string
+		files       []fileRef
+	}
+	// Names seen side by side in one folder. "Zelda (USA)" next to "Zelda
+	// (Europe)" are two games someone plays, not one game under two names.
+	together := map[string]map[string]bool{}
 	groups := map[string]*group{}
 	needs := map[string]*NeedsSystem{}
 	byDevice := map[string][]db.Adapter{}
@@ -148,29 +173,42 @@ func Run(ctx context.Context, store *db.Store, devicesDir string, opt Options) (
 			if len(all) == 0 || all[0].ConflictCopy || all[0].Kind == adapter.KindThumb {
 				return nil
 			}
+			if fi, err := de.Info(); err != nil || fi.Size() == 0 {
+				return nil
+			}
 			stem := all[0].Stem
 			coreID := all[0].Adapter.CoreName
 			var systems []string
 			seen := map[string]bool{}
+			known := false
 			for _, mt := range all {
 				if !seen[mt.Adapter.SystemID] {
 					seen[mt.Adapter.SystemID] = true
 					systems = append(systems, mt.Adapter.SystemID)
+					known = known || reg.has(mt.Adapter.SystemID, stem)
 				}
 			}
 			key := catalog.GameKey(stem)
 			if key == "" {
 				return nil
 			}
+			f := fileRef{device: d.ID, dir: path.Dir(rel), stem: stem}
+			tk := f.device + "\x00" + f.dir + "\x00" + key
+			if together[tk] == nil {
+				together[tk] = map[string]bool{}
+			}
+			together[tk][catalog.StripROMExt(stem)] = true
+			if known {
+				return nil
+			}
 			if len(systems) == 1 {
 				k := systems[0] + "\x00" + key
 				g := groups[k]
 				if g == nil {
-					g = &group{system: systems[0], stems: map[string]int{}, devices: map[string]bool{}}
+					g = &group{system: systems[0], key: key}
 					groups[k] = g
 				}
-				g.stems[stem]++
-				g.devices[d.ID] = true
+				g.files = append(g.files, f)
 				return nil
 			}
 			nk := strings.Join(systems, ",") + "\x00" + key
@@ -180,20 +218,13 @@ func Run(ctx context.Context, store *db.Store, devicesDir string, opt Options) (
 				needs[nk] = n
 			}
 			n.Paths = append(n.Paths, d.ID+":"+rel)
+			n.files = append(n.files, f)
 			return nil
 		})
 	}
 	// A shared-folder save whose game key exists in exactly one candidate
 	// system (from a single-system folder elsewhere, or the registry) is not
 	// ambiguous: it joins that game.
-	registered, err := db.ListGames(ctx, store.DB)
-	if err != nil {
-		return nil, err
-	}
-	regKey := map[string]db.Game{}
-	for _, g := range registered {
-		regKey[g.SystemID+"\x00"+catalog.GameKey(g.CanonicalStem)] = g
-	}
 	// Resolve in passes (deterministic order) so that a save resolved by one
 	// rule (e.g. mGBA's primary system) can then anchor the same game found in
 	// another shared folder (e.g. Pokedaisy's flat folder).
@@ -206,13 +237,10 @@ func Run(ctx context.Context, store *db.Store, devicesDir string, opt Options) (
 		k := sys + "\x00" + key
 		g := groups[k]
 		if g == nil {
-			g = &group{system: sys, stems: map[string]int{}, devices: map[string]bool{}}
+			g = &group{system: sys, key: key}
 			groups[k] = g
 		}
-		g.stems[n.Stem]++
-		for _, p := range n.Paths {
-			g.devices[p[:strings.IndexByte(p, ':')]] = true
-		}
+		g.files = append(g.files, n.files...)
 	}
 	for useDefaults := false; ; {
 		progress := false
@@ -224,7 +252,7 @@ func Run(ctx context.Context, store *db.Store, devicesDir string, opt Options) (
 			for _, s := range n.Systems {
 				if _, ok := groups[s+"\x00"+key]; ok {
 					hit = append(hit, s)
-				} else if _, ok := regKey[s+"\x00"+key]; ok {
+				} else if len(reg.byKey[s+"\x00"+key]) > 0 {
 					hit = append(hit, s)
 				}
 			}
@@ -253,21 +281,44 @@ func Run(ctx context.Context, store *db.Store, devicesDir string, opt Options) (
 		}
 	}
 	for _, nk := range pending {
+		if opt.Device != "" && !onDevice(needs[nk].files, opt.Device) {
+			continue
+		}
 		rep.NeedsSystem = append(rep.NeedsSystem, *needs[nk])
 	}
 	sort.Slice(rep.NeedsSystem, func(i, j int) bool { return rep.NeedsSystem[i].Stem < rep.NeedsSystem[j].Stem })
 
+	var synced map[string]bool
+	if opt.Device != "" {
+		if synced, err = SyncedSystems(ctx, store.DB, opt.Device); err != nil {
+			return nil, err
+		}
+	}
 	for k, g := range groups {
+		if opt.Device != "" && (!synced[g.system] || !onDevice(g.files, opt.Device)) {
+			continue
+		}
+		split := false
+		count := map[string]int{}
+		devices := map[string]map[string]bool{}
+		for _, f := range g.files {
+			split = split || len(together[f.device+"\x00"+f.dir+"\x00"+g.key]) > 1
+			count[f.stem]++
+			if devices[f.stem] == nil {
+				devices[f.stem] = map[string]bool{}
+			}
+			devices[f.stem][f.device] = true
+		}
 		var stems []string
-		for s := range g.stems {
+		for s := range count {
 			stems = append(stems, s)
 		}
 		// Canonical: most common stem, then the one without a ROM extension,
 		// then alphabetical. Deterministic.
 		sort.Slice(stems, func(i, j int) bool {
 			a, b := stems[i], stems[j]
-			if g.stems[a] != g.stems[b] {
-				return g.stems[a] > g.stems[b]
+			if count[a] != count[b] {
+				return count[a] > count[b]
 			}
 			ar, br := catalog.StripROMExt(a) != a, catalog.StripROMExt(b) != b
 			if ar != br {
@@ -275,32 +326,42 @@ func Run(ctx context.Context, store *db.Store, devicesDir string, opt Options) (
 			}
 			return a < b
 		})
-		game := Game{System: g.system, Canonical: catalog.StripROMExt(stems[0])}
-		if ex, ok := regKey[k]; ok {
-			game.Existing = ex.ID
-			game.Canonical = ex.CanonicalStem
-		}
-		for _, s := range stems {
-			if catalog.StripROMExt(s) != game.Canonical {
-				game.Aliases = appendUnique(game.Aliases, catalog.StripROMExt(s))
-			}
-		}
-		for dev := range g.devices {
-			game.Devices = append(game.Devices, dev)
-		}
-		sort.Strings(game.Devices)
-		if game.Existing != "" {
-			// Only report registered games that gain aliases.
-			var missing []string
-			for _, al := range game.Aliases {
-				if _, err := db.ResolveStem(ctx, store.DB, g.system, al); err != nil {
-					missing = append(missing, al)
+		devsOf := func(stems ...string) []string {
+			out := []string{}
+			for _, s := range stems {
+				for d := range devices[s] {
+					out = appendUnique(out, d)
 				}
 			}
-			if len(missing) == 0 {
-				continue
+			sort.Strings(out)
+			return out
+		}
+		existing := reg.byKey[k]
+		if split || len(existing) > 1 {
+			// No telling which one a name belongs to: every name is its own game.
+			names := map[string][]string{}
+			var order []string
+			for _, s := range stems {
+				n := catalog.StripROMExt(s)
+				if names[n] == nil {
+					order = append(order, n)
+				}
+				names[n] = append(names[n], s)
 			}
-			game.Aliases = missing
+			for _, n := range order {
+				rep.Games = append(rep.Games, Game{System: g.system, Canonical: n, Devices: devsOf(names[n]...)})
+			}
+			continue
+		}
+		game := Game{System: g.system, Canonical: catalog.StripROMExt(stems[0]), Devices: devsOf(stems...)}
+		if len(existing) == 1 {
+			game.Existing = existing[0].ID
+			game.Canonical = existing[0].CanonicalStem
+		}
+		for _, s := range stems {
+			if n := catalog.StripROMExt(s); n != game.Canonical {
+				game.Aliases = appendUnique(game.Aliases, n)
+			}
 		}
 		rep.Games = append(rep.Games, game)
 	}
@@ -317,6 +378,9 @@ func Run(ctx context.Context, store *db.Store, devicesDir string, opt Options) (
 	// Apps: save the detected configuration only for devices that have none
 	// yet; a configuration the user has chosen is never replaced.
 	for i, d := range rep.Devices {
+		if opt.Device != "" {
+			break
+		}
 		existing, err := profiles.Load(ctx, store.DB, d.Device)
 		if err != nil {
 			return rep, err

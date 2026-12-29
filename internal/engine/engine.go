@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -42,6 +43,8 @@ type Engine struct {
 	statCache  map[string]fileStat // device|rel -> last processed stat
 
 	q *queue
+
+	onUnmatched atomic.Pointer[func(device string)]
 
 	watchMu       sync.Mutex
 	watcher       *fsnotify.Watcher
@@ -218,6 +221,10 @@ func RootOverlaps(devicesDir string, devs []db.Device) map[string]string {
 	}
 	return out
 }
+
+// OnUnmatched sets the function told about a device whose save matched no known
+// folder or game. It runs with the engine locked, so it must not block.
+func (e *Engine) OnUnmatched(fn func(device string)) { e.onUnmatched.Store(&fn) }
 
 // Vault exposes the history store (read-only use by the API).
 func (e *Engine) Vault() *vault.Vault { return e.vault }

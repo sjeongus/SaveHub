@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.savehub.companion.core.ApplyOutcome
 import dev.savehub.companion.core.ApplyStepProgress
+import dev.savehub.companion.core.DirectRoots
 import dev.savehub.companion.core.DirectSyncOutcome
 import dev.savehub.companion.core.DirectSyncPlan
 import dev.savehub.companion.core.DirectSyncProgress
@@ -518,10 +519,13 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             getApplication<Application>().contentResolver.takePersistableUriPermission(uri, flags)
         }
         viewModelScope.launch {
+            val state = _uiState.value
+            val replaced = DirectRoots.replacedBy(state.plan?.directRoots.orEmpty(), rootId, state.prefs.directFolderUris)
             store.setDirectFolderUri(rootId, uri.toString())
+            for (id in replaced) store.setDirectFolderUri(id, "")
             _uiState.update {
                 it.copy(
-                    prefs = it.prefs.copy(directFolderUris = it.prefs.directFolderUris + (rootId to uri.toString())),
+                    prefs = it.prefs.copy(directFolderUris = it.prefs.directFolderUris - replaced.toSet() + (rootId to uri.toString())),
                     directSyncError = null,
                     directSyncOutcome = null,
                     snackbarMessage = "Folder access granted",
@@ -565,7 +569,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         val prefs = state.prefs
         val plan = state.plan ?: return
         if (!prefs.isPaired) return
-        val hasGranted = plan.directRoots.any { !prefs.directFolderUris[it.id].isNullOrBlank() }
+        val hasGranted = DirectRoots.linked(plan.directRoots, prefs.directFolderUris).isNotEmpty()
         if (!hasGranted) {
             _uiState.update {
                 it.copy(
@@ -610,7 +614,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         val prefs = state.prefs
         val plan = state.plan ?: return
         if (!prefs.isPaired || state.isDirectSyncing) return
-        val hasGranted = plan.directRoots.any { !prefs.directFolderUris[it.id].isNullOrBlank() }
+        val hasGranted = DirectRoots.linked(plan.directRoots, prefs.directFolderUris).isNotEmpty()
         if (!hasGranted) {
             _uiState.update { it.copy(snackbarMessage = "Grant access to at least one folder first") }
             return

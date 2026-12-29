@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"savehub/internal/catalog"
 	"savehub/internal/companion"
 	"savehub/internal/db"
 	"savehub/internal/discover"
@@ -298,6 +297,7 @@ func (s *Server) onboardDevice(w http.ResponseWriter, r *http.Request) {
 	if req.OS != "" {
 		db.SetDeviceOS(ctx, q, id, req.OS)
 	}
+	db.SetAutoSetup(ctx, q, id, true)
 	s.reload(r)
 	s.log.Info("device added", "device", id, "syncthing", req.SyncthingID)
 	writeJSON(w, http.StatusOK, d)
@@ -657,10 +657,6 @@ func containsState(xs []compatState, app string) bool {
 	return false
 }
 
-// defaultCores are used for a fresh RetroArch install when no other device
-// shows which cores the user prefers.
-var defaultCores = []string{"mGBA", "Gambatte", "FCEUmm", "Snes9x", "Mupen64Plus-Next", "SwanStation", "melonDS DS", "Genesis Plus GX", "PicoDrive", "Beetle PCE Fast", "Flycast", "Beetle Saturn"}
-
 // recommendApps builds ready-to-use app profiles for the chosen apps: what
 // SaveHub detects in the device's folders first, else the cores the user's
 // other devices use (so states can move between them), else sensible defaults.
@@ -721,26 +717,16 @@ func (s *Server) recommendApps(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case lid == "pokedaisy":
 				np.Cores = []profiles.Core{{Core: "pokedaisy", Systems: []string{"gba", "gb", "gbc"}, Ext: ".sav"}}
+			case lid == "retroarch" && d.OS == "slot":
+				np.Cores = profiles.SlotCores()
 			case len(used[layoutFamily(lid)]) > 0:
 				np.Cores = append(np.Cores, used[layoutFamily(lid)]...)
 			default:
-				for _, dir := range defaultCores {
-					if c, ok := catalog.Cores[strings.ToLower(dir)]; ok {
-						np.Cores = append(np.Cores, profiles.Core{Dir: c.Dir, Core: c.ID, Systems: c.Systems, Ext: ".srm", Companions: c.Companions})
-					}
-				}
+				np.Cores = profiles.DefaultCores()
 			}
 			if l.Flat && lid != "pokedaisy" {
 				// Unsorted RetroArch: one folder for every system.
-				var syss []string
-				for _, c := range np.Cores {
-					for _, x := range c.Systems {
-						if !containsID(syss, x) {
-							syss = append(syss, x)
-						}
-					}
-				}
-				np.Cores = []profiles.Core{{Core: "retroarch", Systems: syss, Ext: ".srm"}}
+				np.Cores = []profiles.Core{profiles.FlatCore(np.Cores, ".srm")}
 			}
 			p = &np
 		}

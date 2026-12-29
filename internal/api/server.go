@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"savehub/internal/adapter"
@@ -34,12 +35,20 @@ type Server struct {
 	log *slog.Logger
 	ui  http.Handler
 	upd *update.Updater
+	lib *librarian
+
+	connectMu sync.Mutex // see connectCompanion
 }
 
 // New creates the HTTP handler.
 func New(e *engine.Engine, st *syncthing.Client, log *slog.Logger, ui http.Handler) http.Handler {
 	s := &Server{e: e, st: st, log: log, ui: ui}
 	s.startUpdater()
+	s.lib = newLibrarian(s)
+	e.OnUnmatched(s.lib.kick)
+	if !e.Config().DryRun {
+		s.lib.kickStuck(ctxBackground(), "") // saves an older version received but never used
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/status", s.status)
@@ -57,6 +66,8 @@ func New(e *engine.Engine, st *syncthing.Client, log *slog.Logger, ui http.Handl
 	mux.HandleFunc("GET /api/presets", s.presets)
 	mux.HandleFunc("GET /api/games", s.games)
 	mux.HandleFunc("POST /api/games", s.createGame)
+	mux.HandleFunc("POST /api/games/bulk", s.createGames)
+	mux.HandleFunc("GET /api/devices/{id}/import", s.deviceImport)
 	mux.HandleFunc("POST /api/aliases", s.createAlias)
 	mux.HandleFunc("POST /api/games/crc", s.setCRC)
 	mux.HandleFunc("GET /api/unmatched", s.unmatched)

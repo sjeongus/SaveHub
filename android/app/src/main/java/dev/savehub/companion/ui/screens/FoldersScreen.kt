@@ -51,6 +51,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import dev.savehub.companion.core.AndroidPaths
 import dev.savehub.companion.core.ApplyStepProgress
 import dev.savehub.companion.core.DirectRoot
+import dev.savehub.companion.core.DirectRoots
 import dev.savehub.companion.core.DirectSyncPaths
 import dev.savehub.companion.core.DirectSyncPlan
 import dev.savehub.companion.core.FolderAction
@@ -98,7 +100,9 @@ fun FoldersScreen(
     var showLogs by rememberSaveable { mutableStateOf(false) }
 
     val directRoots = plan?.directRoots.orEmpty()
-    val directHasGranted = directRoots.any { !state.prefs.directFolderUris[it.id].isNullOrBlank() }
+    val directUris = state.prefs.directFolderUris
+    val linkedCount = DirectRoots.linked(directRoots, directUris).size
+    val directHasGranted = linkedCount > 0
     val extraBottom = when {
         state.effectiveSyncMode == SyncMode.DIRECT && directHasGranted -> 104.dp
         state.effectiveSyncMode == SyncMode.SYNCTHING && diff?.hasActionableChanges == true -> 104.dp
@@ -118,7 +122,6 @@ fun FoldersScreen(
         if (state.effectiveSyncMode == SyncMode.DIRECT) {
             // Direct Sync Status Card
             item {
-                val linkedCount = directRoots.count { !state.prefs.directFolderUris[it.id].isNullOrBlank() }
                 val directPlan = state.directSyncPlan
                 Card(
                     shape = RoundedCornerShape(24.dp),
@@ -146,7 +149,7 @@ fun FoldersScreen(
                                         text = when {
                                             state.isDirectSyncing -> "Syncing saves over HTTP..."
                                             state.isScanningDirect -> "Scanning local folders & SaveHub..."
-                                            directRoots.isNotEmpty() -> "$linkedCount of ${directRoots.size} folder(s) linked · No Syncthing needed"
+                                            directRoots.isNotEmpty() -> "$linkedCount of ${DirectRoots.active(directRoots, directUris).size} folder(s) linked · No Syncthing needed"
                                             else -> "HTTP save sync using Android folder access"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
@@ -322,13 +325,25 @@ fun FoldersScreen(
                     )
                 }
                 items(directRoots, key = { "direct-${it.id}" }) { root ->
-                    val grantedUri = state.prefs.directFolderUris[root.id]
-                    DirectRootCard(
-                        root = root,
-                        grantedUri = grantedUri,
-                        onGrantAccess = { uri -> onGrantDirectFolder(root.id, uri) },
-                        onRevokeAccess = { onRevokeDirectFolder(root.id) },
-                    )
+                    var separate by rememberSaveable(root.id) { mutableStateOf(DirectRoots.isSplit(root, directUris)) }
+                    val split = separate && root.parts.isNotEmpty()
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (folder in if (split) root.parts else listOf(root)) {
+                            key(folder.id) {
+                                DirectRootCard(
+                                    root = folder,
+                                    grantedUri = directUris[folder.id],
+                                    onGrantAccess = { uri -> onGrantDirectFolder(folder.id, uri) },
+                                    onRevokeAccess = { onRevokeDirectFolder(folder.id) },
+                                )
+                            }
+                        }
+                        if (root.parts.isNotEmpty()) {
+                            TextButton(onClick = { separate = !separate }) {
+                                Text(if (split) "Use one folder for saves and states" else "Use separate folders for saves and states")
+                            }
+                        }
+                    }
                 }
             }
         } else {

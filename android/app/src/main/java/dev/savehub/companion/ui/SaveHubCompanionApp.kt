@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.savehub.companion.core.DirectRoots
 import dev.savehub.companion.core.SyncMode
 import dev.savehub.companion.ui.components.AdaptiveCompanionScaffold
 import dev.savehub.companion.ui.components.CompanionTab
@@ -79,8 +80,8 @@ fun SaveHubCompanionApp(
                     onShowMessage = viewModel::postMessage,
                 )
             } else {
-                val directRoots = state.plan?.directRoots.orEmpty()
-                val hasGrantedDirectFolders = directRoots.any { !state.prefs.directFolderUris[it.id].isNullOrBlank() }
+                val hasGrantedDirectFolders =
+                    DirectRoots.linked(state.plan?.directRoots.orEmpty(), state.prefs.directFolderUris).isNotEmpty()
                 val pendingCount = when (state.effectiveSyncMode) {
                     SyncMode.DIRECT -> state.directSyncPlan?.pendingCount ?: 0
                     SyncMode.SYNCTHING -> state.reconcileDiff?.pendingChangeCount ?: 0

@@ -120,6 +120,51 @@ type Profile struct {
 	Layout string `json:"layout"`
 	Base   string `json:"base"` // folder inside the device root ("" = the root)
 	Cores  []Core `json:"cores"`
+	// RootID keeps the folder id the Android app linked when SaveHub changes
+	// the layout itself, so the folder doesn't have to be linked again.
+	RootID string `json:"root_id,omitempty"`
+}
+
+// defaultCores are used for a fresh RetroArch install when nothing shows
+// which cores the user prefers.
+var defaultCores = []string{"mGBA", "Gambatte", "FCEUmm", "Snes9x", "Mupen64Plus-Next", "SwanStation", "melonDS DS", "Genesis Plus GX", "PicoDrive", "Beetle PCE Fast", "Flycast", "Beetle Saturn"}
+
+// DefaultCores is a sensible RetroArch setup, one core per system or family.
+func DefaultCores() []Core {
+	var out []Core
+	for _, dir := range defaultCores {
+		if c, ok := catalog.Lookup(dir); ok {
+			out = append(out, Core{Dir: c.Dir, Core: c.ID, Systems: c.Systems, Ext: ".srm", Companions: c.Companions})
+		}
+	}
+	return out
+}
+
+// SlotCores is how slot keeps saves: Game Boy Advance the way RetroArch's mGBA
+// does, Game Boy and Game Boy Color in folders of its own. Its saves/GBA
+// folder is only used when it is set to its own format, so it isn't assumed.
+func SlotCores() []Core {
+	return []Core{
+		{Dir: "mGBA", Core: "mgba", Systems: []string{"gba"}, Ext: ".srm"},
+		{Dir: "GB", Core: "dir_gb", Systems: []string{"gb"}, Ext: ".sav"},
+		{Dir: "GBC", Core: "dir_gbc", Systems: []string{"gbc"}, Ext: ".sav"},
+	}
+}
+
+// FlatCore is the single entry of an unsorted RetroArch layout, serving every
+// system the given cores serve.
+func FlatCore(cores []Core, ext string) Core {
+	seen := map[string]bool{}
+	c := Core{Core: "retroarch", Systems: []string{}, Ext: ext}
+	for _, x := range cores {
+		for _, s := range x.Systems {
+			if !seen[s] {
+				seen[s] = true
+				c.Systems = append(c.Systems, s)
+			}
+		}
+	}
+	return c
 }
 
 // Paths renders a core's save/state templates (for previews and adapters).
